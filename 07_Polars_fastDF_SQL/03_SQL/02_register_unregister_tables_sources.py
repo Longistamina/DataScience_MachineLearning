@@ -1,40 +1,30 @@
 '''
 Polars SQL: registering tables and data sources with SQLContext.
 
-This file expands the first SQL intro file by focusing on table registration.
+1. Empty SQLContext + register one table: `ctx.register('orders', lf_orders)`
+2. Register multiple tables by chaining `ctx.register(name1, table1).register(name2, table2)`
+3. Register tables at SQLContext construction
+    + pl.SQLContext(orders=df_orders)
+    + pl.SQLContext(frames={"orders": df_orders})
+4. register_many(): mapping and kwargs
+    + ctx.register_many(orders=df_orders, customers=df_customers)
+    + ctx.register_many({"orders": df_orders, "customers": df_customers})
+5. `ctx.tables()` and `SHOW TABLES`
+6. `eager=True`: only controls the returned Python type
+7. Register LazyFrames that come from file scans
+8. register_globals(): convenient, but use carefully
+    + ctx.register_globals()
+    + pl.SQLContext(register_globals=True)
+9. `ctx.unregister()`: remove table names
+10. Youse `SQLContext` as a Context-manager scope for temporary tables
+11. Practical naming advice for SQL tables
 
-Main ideas:
-1. `SQLContext` is a table registry for SQL queries.
-2. A registered table name can point to either a DataFrame or a LazyFrame.
-3. You can register tables when creating the context:
-      + pl.SQLContext(orders=df_orders)
-      + pl.SQLContext(frames={"orders": df_orders})
-      + pl.SQLContext(register_globals=True)
-4. You can register more tables after construction:
-      + ctx.register("orders", df_orders)
-      + ctx.register_many({"orders": df_orders, "customers": df_customers})
-      + ctx.register_many(orders=df_orders, customers=df_customers)
-      + ctx.register_globals()
-5. Use ctx.tables() or SQL `SHOW TABLES` to inspect registered table names.
-6. Use ctx.unregister(...) or a context-manager scope to control table lifetime.
-7. Registering LazyFrames is usually preferred for large files because the SQL
-   query can still benefit from lazy optimization and pushdown.
 
 Important mental model:
 + Frame-level `.sql(...)` gives one automatic table, usually named `self`.
 + `SQLContext` is the explicit way to query multiple named tables.
 + SQL table names are not file paths. A table name is just the identifier that
   the context maps to a DataFrame or LazyFrame.
-
-Polars docs checked while writing this file:
-+ https://docs.pola.rs/user-guide/sql/intro/
-+ https://docs.pola.rs/api/python/stable/reference/sql/python_api.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.register.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.register_many.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.register_globals.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.tables.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.unregister.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.execute.html
 '''
 
 from pathlib import Path
@@ -145,28 +135,24 @@ Start with an empty SQLContext, then register one frame.
 The method returns the context itself, so it can be chained.
 '''
 
-ctx = pl.SQLContext()
-ctx.register("orders", lf_orders)
+ctx = pl.SQLContext() # create an empty context
+ctx.register("orders", lf_orders) # register new a table/frame into the context
 
 print(ctx.tables())
 # ['orders']
 
-out = ctx.execute(
-    """
-    SELECT
-        order_id,
-        customer_id,
-        amount
-    FROM orders
-    WHERE amount >= 100
-    ORDER BY amount DESC
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT order_id, customer_id, amount
+        FROM orders
+        WHERE amount >= 100
+        ORDER BY amount DESC
+        '''
+    )
+    .collect()
 )
-
-# SQLContext.execute(...) returns a LazyFrame by default.
-print(type(out))
-print(out.collect())
-# <class 'polars.lazyframe.frame.LazyFrame'>
 # shape: (4, 3)
 # ┌──────────┬─────────────┬────────┐
 # │ order_id ┆ customer_id ┆ amount │
@@ -189,31 +175,34 @@ This is often the clearest style when you want to emphasize each table name.
 '''
 
 ctx = (
-    pl.SQLContext()
-    .register("orders", lf_orders)
-    .register("customers", lf_customers)
+    pl.SQLContext() # create empty context
+    .register("orders", lf_orders) # register the first table
+    .register("customers", lf_customers) # register the second one
 )
 
 print(ctx.tables())
 # ['customers', 'orders']
 
-orders_with_customers_sql = ctx.execute(
-    """
-    SELECT
-        o.order_id,
-        c.customer,
-        c.segment,
-        o.region,
-        o.amount,
-        o.quantity,
-        o.amount * o.quantity AS revenue
-    FROM orders AS o
-    LEFT JOIN customers AS c
-        ON o.customer_id = c.customer_id
-    ORDER BY o.order_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            o.order_id,
+            c.customer,
+            c.segment,
+            o.region,
+            o.amount,
+            o.quantity,
+            o.amount * o.quantity AS revenue
+        FROM orders AS o
+        LEFT JOIN customers AS c
+            ON o.customer_id = c.customer_id
+        ORDER BY o.order_id
+        '''
+    )
+    .collect()
 )
-print(orders_with_customers_sql.collect())
 # shape: (6, 7)
 # ┌──────────┬──────────┬────────────┬────────┬────────┬──────────┬─────────┐
 # │ order_id ┆ customer ┆ segment    ┆ region ┆ amount ┆ quantity ┆ revenue │
@@ -228,32 +217,12 @@ print(orders_with_customers_sql.collect())
 # │ 6        ┆ Evan     ┆ Enterprise ┆ North  ┆ 310.00 ┆ 4        ┆ 1240.00 │
 # └──────────┴──────────┴────────────┴────────┴────────┴──────────┴─────────┘
 
-orders_with_customers_native = (
-    lf_orders
-    .join(lf_customers, on="customer_id", how="left")
-    .select(
-        "order_id",
-        "customer",
-        "segment",
-        "region",
-        "amount",
-        "quantity",
-        (c("amount") * c("quantity")).alias("revenue"),
-    )
-    .sort("order_id")
-)
-
-assert_frame_equal(
-    orders_with_customers_sql.collect(),
-    orders_with_customers_native.collect(),
-)
-
 # =========================================================================================
 # 3. Register tables at SQLContext construction
 # =========================================================================================
 '''
-For reusable SQL examples, it is often clean to register the tables directly in
-`SQLContext(...)`.
+For reusable SQL examples, it is often clean to register the tables
+directly in `SQLContext(...)`.
 
 Option A: use keyword arguments.
 The keyword becomes the SQL table name.
@@ -269,7 +238,8 @@ print(ctx_kwargs.tables())
 # ['customers', 'orders', 'regions']
 
 print(
-    ctx_kwargs.execute(
+    ctx_kwargs
+    .execute(
         """
         SELECT
             o.order_id,
@@ -284,7 +254,8 @@ print(
             ON o.region = r.region
         ORDER BY o.order_id
         """
-    ).collect()
+    )
+    .collect()
 )
 # shape: (6, 5)
 # ┌──────────┬──────────┬─────────┬────────┬────────┐
@@ -317,7 +288,8 @@ print(ctx_mapping.tables())
 # ['customers', 'orders', 'regions']
 
 print(
-    ctx_mapping.execute(
+    ctx_mapping
+    .execute(
         """
         SELECT
             region,
@@ -325,7 +297,8 @@ print(
         FROM regions
         ORDER BY region
         """
-    ).collect()
+    )
+    .collect()
 )
 # shape: (4, 2)
 # ┌────────┬─────────┐
@@ -339,13 +312,12 @@ print(
 # │ West   ┆ Noah    │
 # └────────┴─────────┘
 
-
 # =========================================================================================
 # 4. register_many(): mapping and kwargs
 # =========================================================================================
 '''
-`register_many(...)` is a convenient way to add several tables after the context
-already exists.
+`register_many(...)` is a convenient way
+to add several tables after the context already exists.
 
 It accepts:
 + a mapping: {"name": frame, ...}
@@ -354,22 +326,23 @@ It accepts:
 
 ctx_many = pl.SQLContext()
 
-ctx_many.register_many(
+ctx_many.register_many( # add the first 2 tables
     {
         "orders": lf_orders,
         "customers": lf_customers,
     }
 )
-
 print(ctx_many.tables())
 # ['customers', 'orders']
 
-ctx_many.register_many(regions=df_regions)
+ctx_many.register_many(regions=df_regions) # add the third tables
 print(ctx_many.tables())
 # ['customers', 'orders', 'regions']
+'''Even though df_regions is eager, the ctx still remains lazy due to the previous registered lazy tables'''
 
 print(
-    ctx_many.execute(
+    ctx_many
+    .execute(
         """
         SELECT
             r.region,
@@ -382,7 +355,8 @@ print(
         GROUP BY r.region, r.manager
         ORDER BY r.region
         """
-    ).collect()
+    )
+    .collect()
 )
 # shape: (4, 4)
 # ┌────────┬─────────┬──────────┬──────────────┐
@@ -397,7 +371,7 @@ print(
 # └────────┴─────────┴──────────┴──────────────┘
 
 # =========================================================================================
-# 5. tables() and SHOW TABLES
+# 5. `ctx.tables()` and `SHOW TABLES`
 # =========================================================================================
 '''
 `ctx.tables()` returns a Python list of registered table names.
@@ -406,12 +380,16 @@ print(
 Use whichever form is more convenient for your workflow.
 '''
 
+ctx_many = pl.SQLContext(orders=lf_orders, customers=lf_customers, regions=df_regions)
+
 print(ctx_many.tables())
 # ['customers', 'orders', 'regions']
 
-show_tables_lazy = ctx_many.execute("SHOW TABLES")
-print(type(show_tables_lazy))
-print(show_tables_lazy.collect())
+print(
+    ctx_many
+    .execute('SHOW TABLES') # return as a SQL result frame
+    .collect()
+)
 # <class 'polars.lazyframe.frame.LazyFrame'>
 # shape: (3, 1)
 # ┌───────────┐
@@ -424,11 +402,11 @@ print(show_tables_lazy.collect())
 # │ regions   │
 # └───────────┘
 
-# Ask execute(...) to collect immediately.
-show_tables_eager = ctx_many.execute("SHOW TABLES", eager=True)
-print(type(show_tables_eager))
-print(show_tables_eager)
-# <class 'polars.dataframe.frame.DataFrame'>
+# Ask `execute(...)` to collect immediately with `eager=True`
+print(
+    ctx_many
+    .execute('SHOW TABLES', eager=True) # collect immediately
+)
 # shape: (3, 1)
 # ┌───────────┐
 # │ name      │
@@ -441,13 +419,13 @@ print(show_tables_eager)
 # └───────────┘
 
 # =========================================================================================
-# 6. eager=True: only controls the returned Python type
+# 6. `eager=True`: only controls the returned Python type
 # =========================================================================================
 '''
-By default, SQLContext returns a LazyFrame from execute(...).
+By default, SQLContext returns a LazyFrame from `execute(...)`.
 
-If you create the context with eager=True, or call execute(..., eager=True),
-Polars returns a DataFrame instead.
+If you create the context with `eager=True`,
+or call `execute(..., eager=True)`, Polars returns a DataFrame instead.
 
 Important:
 The SQL query itself is still planned through the lazy engine; eager=True only
@@ -456,12 +434,12 @@ controls whether the result is collected before being returned to Python.
 
 ctx_lazy_default = pl.SQLContext(orders=lf_orders)
 result_lazy = ctx_lazy_default.execute("SELECT * FROM orders WHERE amount > 100")
-print(type(result_lazy))
+print(type(result_lazy)) # Lazy
 print(result_lazy.collect())
 
 ctx_eager_default = pl.SQLContext(orders=lf_orders, eager=True)
 result_eager = ctx_eager_default.execute("SELECT * FROM orders WHERE amount > 100")
-print(type(result_eager))
+print(type(result_eager)) # Eager
 print(result_eager)
 
 # Per-query eager=True overrides the context default.
@@ -488,6 +466,7 @@ self-contained. In a real project, the paths would point to your actual data fil
 '''
 
 with TemporaryDirectory() as tmp_dir:
+    # Create temporatory directory and save frames as '.csv' there
     tmp_path = Path(tmp_dir)
     orders_path = tmp_path / "orders.csv"
     customers_path = tmp_path / "customers.csv"
@@ -495,9 +474,11 @@ with TemporaryDirectory() as tmp_dir:
     df_orders.write_csv(orders_path)
     df_customers.write_csv(customers_path)
 
+    # Scan both files into 2 lazy frames
     lf_orders_from_file = pl.scan_csv(orders_path)
     lf_customers_from_file = pl.scan_csv(customers_path)
 
+    # register 2 lazy frames to a context
     ctx_files = pl.SQLContext(
         orders_file=lf_orders_from_file,
         customers_file=lf_customers_from_file,
@@ -556,15 +537,19 @@ lf_global_demo = pl.LazyFrame(
     }
 )
 
-ctx_globals = pl.SQLContext(register_globals=True)
+ctx_globals = pl.SQLContext(register_globals=True) # collect all available frames in the environment
 
 # The context may contain other global frames too, so print only the two names
 # this example cares about.
 global_names = ctx_globals.tables()
 print([name for name in ["df_global_demo", "lf_global_demo"] if name in global_names])
 
+print(global_names)
+#  ['df_customers', 'df_global_demo', 'df_orders', 'df_regions', 'lf_customers', 'lf_global_demo', 'lf_orders']
+
 print(
-    ctx_globals.execute(
+    ctx_globals
+    .execute(
         """
         SELECT
             g1.a,
@@ -575,8 +560,21 @@ print(
             ON g1.a = g2.a
         ORDER BY g1.a
         """
-    ).collect()
+    )
+    .collect()
 )
+# shape: (3, 3)
+# ┌─────┬───────┬───────┐
+# │ a   ┆ label ┆ value │
+# │ --- ┆ ---   ┆ ---   │
+# │ i64 ┆ str   ┆ i64   │
+# ╞═════╪═══════╪═══════╡
+# │ 1   ┆ x     ┆ null  │
+# │ 2   ┆ y     ┆ 20    │
+# │ 3   ┆ z     ┆ 30    │
+# └─────┴───────┴───────┘
+
+#--------------------------------------#
 
 # You can also call register_globals() on an existing context.
 ctx_register_later = pl.SQLContext()
@@ -584,7 +582,7 @@ ctx_register_later.register_globals()
 print([name for name in ["df_global_demo", "lf_global_demo"] if name in ctx_register_later.tables()])
 
 # =========================================================================================
-# 9. unregister(): remove table names
+# 9. `ctx.unregister()`: remove table names
 # =========================================================================================
 '''
 Use `unregister(...)` when a table name should no longer be available.
@@ -612,7 +610,7 @@ print(ctx_remove.tables())
 # []
 
 # =========================================================================================
-# 10. Context-manager scope for temporary tables
+# 10. Youse `SQLContext` as a Context-manager scope for temporary tables
 # =========================================================================================
 '''
 `SQLContext` can be used as a context manager.
@@ -626,7 +624,7 @@ print(ctx_scope.tables())
 # ['base_orders']
 
 with ctx_scope:
-    ctx_scope.register_many(
+    ctx_scope.register_many( # tables registered here will be discarded outside the `with`
         temp_customers=lf_customers,
         temp_regions=df_regions,
     )
@@ -634,7 +632,8 @@ with ctx_scope:
     # ['base_orders', 'temp_customers', 'temp_regions']
 
     print(
-        ctx_scope.execute(
+        ctx_scope
+        .execute(
             """
             SELECT
                 o.order_id,
@@ -647,7 +646,8 @@ with ctx_scope:
                 ON o.region = r.region
             ORDER BY o.order_id
             """
-        ).collect()
+        )
+        .collect()
     )
 
 # The temporary tables registered inside the with-block are gone.
@@ -675,41 +675,4 @@ Practical advice:
 
 5. Use `ctx.tables()` or `SHOW TABLES` before debugging a query that says a table
    was not found.
-'''
-
-# =========================================================================================
-# 12. Quick summary
-# =========================================================================================
-'''
-Quick map:
-
-Frame-level SQL:
-    lf.sql("SELECT * FROM self")
-        Good for one table.
-
-SQLContext with kwargs:
-    ctx = pl.SQLContext(orders=lf_orders, customers=lf_customers)
-        Good for simple scripts and tutorials.
-
-SQLContext with mapping:
-    ctx = pl.SQLContext(frames={"orders": lf_orders, "customers": lf_customers})
-        Good when table names are dynamic.
-
-Add tables later:
-    ctx.register("orders", lf_orders)
-    ctx.register_many({"orders": lf_orders, "customers": lf_customers})
-    ctx.register_many(orders=lf_orders, customers=lf_customers)
-
-Inspect tables:
-    ctx.tables()
-    ctx.execute("SHOW TABLES").collect()
-
-Remove tables:
-    ctx.unregister("orders")
-    ctx.unregister(["orders", "customers"])
-
-Control result materialization:
-    ctx.execute("SELECT ...")              -> LazyFrame by default
-    ctx.execute("SELECT ...", eager=True)  -> DataFrame
-    pl.SQLContext(..., eager=True)          -> DataFrame by default from execute(...)
 '''

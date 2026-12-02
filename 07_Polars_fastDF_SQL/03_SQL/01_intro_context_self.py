@@ -1,30 +1,18 @@
 '''
 Polars SQL introduction: `.sql()`, `SQLContext`, and the special `self` table.
 
-This file introduces the mental model for using SQL with Polars DataFrames and
-LazyFrames.
+Polars SQL is a query interface over Polars data, not a separate database.
+SQL queries are planned/executed by the Polars engine, so they fit naturally with LazyFrame workflows.
+You can freely mix SQL results with normal Polars expressions.
 
-Main ideas:
-1. Polars SQL is a query interface over Polars data, not a separate database.
-2. SQL queries are planned/executed by the Polars engine, so they fit naturally with LazyFrame workflows.
-3. `DataFrame.sql(...)` runs a query against an eager DataFrame and returns an eager DataFrame.
-4. `LazyFrame.sql(...)` runs a query against a LazyFrame and returns another LazyFrame.
-    Use `.collect()` when you want the actual result.
-5. In frame-level `.sql(...)`, the calling frame is automatically available as a SQL table named `self`,
-   unless you override it with `table_name=...`.
-6. `SQLContext` is the explicit/reusable way to register one or more tables and run SQL queries against them.
-7. `pl.sql(...)` is the global-context shortcut. It is convenient in notebooks,
-    but `SQLContext` is usually clearer in scripts and reusable examples.
-8. You can freely mix SQL results with normal Polars expressions.
-
-This file is intentionally simple. Later files should cover SELECT details,
-WHERE predicates, functions, aggregation, joins, CTEs, windows, and compatibility.
-
-Polars docs checked while writing this file:
-+ https://docs.pola.rs/api/python/stable/reference/sql/python_api.html
-+ https://docs.pola.rs/api/python/stable/reference/dataframe/api/polars.DataFrame.sql.html
-+ https://docs.pola.rs/api/python/stable/reference/lazyframe/api/polars.LazyFrame.sql.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/api/polars.SQLContext.execute.html
+1. DataFrame.sql(): eager frame in, eager frame out
+2. LazyFrame.sql(): lazy frame in, lazy frame out
+3. Rename the special `self` table
+4. SQL query vs native Polars query
+5. SQLContext: explicit tables
+6. pl.sql(): global shortcut
+7. Mix SQL with normal Polars chaining
+8. Common beginner mistakes
 '''
 
 from datetime import date
@@ -109,22 +97,22 @@ That is why the query says:
 
     FROM self
 
-Because the input is an eager DataFrame, the returned result is also an eager
-DataFrame.
+Because the input is an eager DataFrame,
+the returned result is also an eager DataFrame.
 '''
 
-out_df_sql = df_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        region,
-        amount
-    FROM self
-    WHERE amount >= 100
-    ORDER BY amount DESC
-    """
+out_df_sql = (
+    df_orders
+    .sql(
+        '''
+        SELECT order_id, customer, region, amount
+        FROM self
+        WHERE amount >= 100
+        ORDER BY amount DESC
+        '''
+    )
 )
+# `self` is the `df_orders` itself
 
 print(type(out_df_sql))
 # <class 'polars.dataframe.frame.DataFrame'>
@@ -154,18 +142,18 @@ This matches the usual Polars lazy workflow:
     3. Call `.collect()` only when you want the materialized DataFrame.
 '''
 
-out_lf_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        amount,
-        quantity,
-        amount * quantity AS revenue
-    FROM self
-    WHERE amount >= 100
-    ORDER BY revenue DESC
-    """
+out_lf_sql = (
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id, customer, amount, quantity,
+            amount * quantity AS revenue
+        FROM self
+        WHERE amount >= 100
+        ORDER BY revenue DESC
+        '''
+    )
 )
 
 print(type(out_lf_sql))
@@ -190,25 +178,23 @@ print(out_lf_sql.collect())
 '''
 You do not have to use the table name `self`.
 
-Frame-level `.sql(...)` has a `table_name=` parameter. This is useful when the SQL
-query is easier to read with a real table name.
+Frame-level `.sql(...)` has a `table_name=` parameter.
+This is useful when the SQL query is easier to read with a real table name.
 '''
 
-out_named_table = lf_orders.sql(
-    table_name="orders", # specify table name
-    query="""
-    SELECT
-        order_id,
-        customer,
-        region,
-        amount
-    FROM orders
-    WHERE region = 'North'
-    ORDER BY amount DESC
-    """
+print(
+    lf_orders
+    .sql(
+        table_name='orders', # specify table name
+        query='''
+        SELECT order_id, customer, region, amount
+        FROM orders
+        WHERE region = 'North'
+        ORDER BY amount DESC
+        '''
+    )
+    .collect()
 )
-
-print(out_named_table.collect())
 # shape: (2, 4)
 # ┌──────────┬──────────┬────────┬────────┐
 # │ order_id ┆ customer ┆ region ┆ amount │
@@ -222,20 +208,11 @@ print(out_named_table.collect())
 # =========================================================================================
 # 4. SQL query vs native Polars query
 # =========================================================================================
-'''
-The main learning strategy in these files should be:
-
-    SQL version
-    native Polars equivalent
-
-This makes SQL feel like another syntax for Polars query expressions, not like a separate tool.
-'''
 
 out_sql = lf_orders.sql(
     """
     SELECT
-        customer,
-        region,
+        customer, region,
         amount * quantity AS revenue
     FROM self
     WHERE amount >= 100
@@ -259,8 +236,7 @@ out_native = (
     lf_orders
     .filter(c("amount") >= 100)
     .select(
-        c("customer"),
-        c("region"),
+        c("customer"), c("region"),
         (c("amount") * c("quantity")).alias("revenue"),
     )
     .sort("customer", "revenue")
@@ -293,28 +269,32 @@ Frame-level `.sql(...)` is best when you want to query one frame.
 + reusable SQL context
 + more control over eager/lazy output
 
-This first file only gives a small preview. File 02 should go deeper into
-registration patterns.
+This first file only gives a small preview.
+File 02 should go deeper into registration patterns.
 '''
 
+# Initialize a SQLContext with multiple tables (with their names)
 ctx = pl.SQLContext(
-    orders=lf_orders,
+    orders=lf_orders, # name=table
     customers=df_customers,
 )
 
-out_ctx_lazy = ctx.execute(
-    """
-    SELECT
-        o.order_id,
-        o.customer,
-        c.segment,
-        o.amount
-    FROM orders AS o
-    LEFT JOIN customers AS c
-        ON o.customer_id = c.customer_id
-    WHERE o.amount >= 100
-    ORDER BY o.order_id
-    """
+out_ctx_lazy = (
+    ctx
+    .execute(
+        '''
+        SELECT
+            o.order_id,
+            o.customer,
+            c.segment,
+            o.amount
+        FROM orders AS o
+        LEFT JOIN customers AS c
+            ON o.customer_id = c.customer_id
+        WHERE o.amount >= 100
+        ORDER BY o.order_id
+        '''
+    )
 )
 
 print(type(out_ctx_lazy))
@@ -335,18 +315,22 @@ print(out_ctx_lazy.collect())
 
 ##------------------------------------------------------------##
 
-# You can also ask SQLContext.execute(...) to return an eager DataFrame.
-out_ctx_eager = ctx.execute(
-    """
-    SELECT
-        region,
-        COUNT(*) AS n_orders,
-        SUM(amount) AS total_amount
-    FROM orders
-    GROUP BY region
-    ORDER BY region
-    """,
-    eager=True, # realize and return an eager dataframe
+# You can also ask SQLContext.execute(...) to return an eager DataFrame
+# by using `eager=True`
+out_ctx_eager = (
+    ctx
+    .execute(
+        """
+        SELECT
+            region,
+            COUNT(*) AS n_orders,
+            SUM(amount) AS total_amount
+        FROM orders
+        GROUP BY region
+        ORDER BY region
+        """,
+        eager=True, # realize and return an eager dataframe
+    )
 )
 
 print(type(out_ctx_eager))
@@ -368,15 +352,15 @@ print(out_ctx_eager)
 # 6. pl.sql(): global shortcut
 # =========================================================================================
 '''
-`pl.sql(...)` is a shortcut that can query compatible frame objects from the
-current/global context.
+`pl.sql(...)` is a shortcut that can query compatible frame objects
+from the current/global context.
+-> This is convenient in notebooks and quick exploration.
 
-This is convenient in notebooks and quick exploration.
-For scripts, teaching files, or larger projects, `SQLContext` is usually clearer
-because table registration is explicit.
+For scripts, teaching files, or larger projects,
+`SQLContext` is usually clearer because table registration is explicit.
 
-Because this script defines `lf_orders` at module scope, `pl.sql(...)` can refer
-to it by variable name.
+Because this script defines `lf_orders` at module scope,
+`pl.sql(...)` can refer to it by variable name.
 '''
 
 out_global_sql = pl.sql(
@@ -417,25 +401,24 @@ A very practical pattern is:
     then continue with normal Polars expressions.
 '''
 
-out_mixed = (
+print(
     lf_orders
     .sql(
-        """
+        '''
         SELECT
             order_id,
             customer,
             amount * quantity AS revenue
         FROM self
-        """
+        '''
     )
-    .filter(c("revenue") >= 300)
+    .filter(c('revenue') >= 300)
     .with_columns(
-        (c("revenue") / 100).round(2).alias("revenue_hundreds")
+        (c('revenue') / 100).round(2).alias('revenue_hundreds')
     )
-    .sort("revenue", descending=True)
+    .sort('revenue', descending=True)
+    .collect()
 )
-
-print(out_mixed.collect())
 # shape: (3, 4)
 # ┌──────────┬──────────┬─────────┬──────────────────┐
 # │ order_id ┆ customer ┆ revenue ┆ revenue_hundreds │
@@ -477,36 +460,4 @@ Common mistakes:
 5. Overusing SQL when native Polars is clearer.
    SQL is useful, but Polars expressions are often better
    for schema-aware column selection, selectors, nested data, and custom pipelines.
-'''
-
-# =========================================================================================
-# 9. Quick summary
-# =========================================================================================
-'''
-Quick mental map:
-
-1. One eager DataFrame:
-       df.sql("SELECT ... FROM self ...")
-       -> returns DataFrame
-
-2. One LazyFrame:
-       lf.sql("SELECT ... FROM self ...")
-       -> returns LazyFrame
-       -> use `.collect()`
-
-3. One frame but with a nicer table name:
-       lf.sql("SELECT ... FROM orders ...", table_name="orders")
-
-4. Multiple explicit tables:
-       ctx = pl.SQLContext(orders=lf_orders, customers=df_customers)
-       ctx.execute("SELECT ... FROM orders JOIN customers ...")
-       -> usually returns LazyFrame
-       -> use `.collect()` or `eager=True`
-
-5. Notebook/global shortcut:
-       pl.sql("SELECT ... FROM lf_orders ...")
-       -> convenient, but less explicit than SQLContext
-
-6. SQL + native Polars:
-       lf.sql("SELECT ... FROM self ...").filter(...).with_columns(...).collect()
 '''
