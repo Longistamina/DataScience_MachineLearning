@@ -344,3 +344,12 @@
       * `pd.DataFrame`: long-to-wide with `pivot` and `pivot_table`
       * `pd.DataFrame`: wide-to-long with `melt` and `wide_to_long`
       * `pd.DataFrame`: contigency table with `crosstab`
+  + [06_Pandas_dataframe_part_13](https://youtu.be/wJ_J7IUWXg0): 05th/12/2026
+      * `pd.DataFrame`: `pipe`, `wrapper` and method chaining with `readability`
+      * `pd.DataFrame`: save dataframe to `csv`, `excel` and `json`
+      * `pd.DataFrame`: `pandas.get_option` and `pandas.set_option`
+      * `pd.DataFrame`: `modin` for scaling pandas workflow to multi-core
+      * `pd.DataFrame`: `cudf` and `hipdf` for bringing pandas workflow to GPUs
+      * `pd.DataFrame`: basic plotting and visualization with pandas 
+      * Bonus: `marimo` as an alternative to jupyter-notebook
+      * Bonus: `uv` as an alternative to conda and pip

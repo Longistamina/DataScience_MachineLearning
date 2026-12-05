@@ -3,45 +3,45 @@ Draw basic plots using DataFrame.plot() method or DataFrame.plot.<plotting_metho
 
 ##----------------------##
 
-1. Histogram: 
-   + df.plot(kind="hist") 
+1. Histogram:
+   + df.plot(kind="hist")
    + df.plot.hist()
 
-2. Density/KDE plot: 
+2. Density/KDE plot:
    + df.plot(kind="density"/"kde")
    + df.plot.density()
    + df.plot.kde()
 
-3. Box plot: 
+3. Box plot:
    + df.plot(kind="box")
    + df.plot.box()
 
-4. Pie chart: 
+4. Pie chart:
    + df.plot(kind="pie")
    + df.plot.pie()
 
-5. Bar plot: 
+5. Bar plot:
    + df.plot(kind="bar")
    + df.plot.bar()
 
-6. Horizontal Bar plot: 
+6. Horizontal Bar plot:
    + df.plot(kind="barh")
    + df.plot.barh()
 
-7. Scatter plot: 
-   + df.plot(kind="scatter", x=<x_column>, y=<y_column>), 
+7. Scatter plot:
+   + df.plot(kind="scatter", x=<x_column>, y=<y_column>),
    + df.plot.scatter(x=<x_column>, y=<y_column>)
 
-8. Hexbin plot: 
+8. Hexbin plot:
     + df.plot(kind="hexbin", x=<x_column>, y=<y_column>, gridsize=<size>)
     + df.plot.hexbin(x=<x_column>, y=<y_column>, gridsize=<size>)
 
-9. Line plot: 
+9. Line plot:
    + df.plot(kinde="line")
    + df.plot()
    + df.plot.line()
 
-10. Area plot: 
+10. Area plot:
    + df.plot(kind="area")
    + df.plot.area()
 '''
@@ -73,20 +73,20 @@ df_pokemon = (
 print(df_pokemon.info())
 # RangeIndex: 800 entries, 0 to 799
 # Data columns (total 12 columns):
-#  #   Column      Non-Null Count  Dtype   
-# ---  ------      --------------  -----   
-#  0   Name        800 non-null    object  
+#  #   Column      Non-Null Count  Dtype
+# ---  ------      --------------  -----
+#  0   Name        800 non-null    object
 #  1   Type_1      800 non-null    category
 #  2   Type_2      414 non-null    category
-#  3   Total       800 non-null    int64   
-#  4   HP          800 non-null    int64   
-#  5   Attack      800 non-null    int64   
-#  6   Defense     800 non-null    int64   
-#  7   Sp_Atk      800 non-null    int64   
-#  8   Sp_Def      800 non-null    int64   
-#  9   Speed       800 non-null    int64   
+#  3   Total       800 non-null    int64
+#  4   HP          800 non-null    int64
+#  5   Attack      800 non-null    int64
+#  6   Defense     800 non-null    int64
+#  7   Sp_Atk      800 non-null    int64
+#  8   Sp_Def      800 non-null    int64
+#  9   Speed       800 non-null    int64
 #  10  Generation  800 non-null    category
-#  11  Legendary   800 non-null    bool    
+#  11  Legendary   800 non-null    bool
 # dtypes: bool(1), category(3), int64(7), object(1)
 # memory usage: 54.7+ KB
 
@@ -94,7 +94,7 @@ print(df_pokemon.info())
 # 1. Histogram
 # =========================================================================================
 '''
-Histogram describes the distribution of a numerical variable by splitting the data into bins (intervals) 
+Histogram describes the distribution of a numerical variable by splitting the data into bins (intervals)
 and counting the number of observations that fall into each bin.
 '''
 
@@ -103,7 +103,7 @@ and counting the number of observations that fall into each bin.
 ##----------------------------##
 
 # ## Draw histogram of "Attack" column
-# 
+#
 df_pokemon.plot(
     kind="hist",
     y="Attack",
@@ -118,7 +118,7 @@ df_pokemon.plot(
 plt.show() # Display the plot
 
 # ## Draw histogram of "Attack" and "Defense" columns
-# 
+#
 df_pokemon.plot(
     kind="hist",
     y=["Attack", "Defense"],
@@ -137,7 +137,7 @@ plt.show() # Display the plot
 ##----------------------##
 
 # ## Draw histogram of "Attack" column
-# 
+#
 df_pokemon.plot.hist(
     y="Attack",
     bins=30,                     # Number of bins (intervals)
@@ -151,7 +151,7 @@ df_pokemon.plot.hist(
 plt.show() # Display the plot
 
 # ## Draw histogram of "Attack" and "Defense" columns
-# 
+#
 df_pokemon.plot.hist(
     y=["Attack", "Defense"],
     bins=30,                     # Number of bins (intervals)
@@ -177,7 +177,7 @@ the probability density function of a continuous variable.
 ##-------------------------------##
 
 # ## Draw density plot of "Attack" column
-# 
+#
 # kind="density"
 df_pokemon.plot(
     kind="density",
@@ -201,7 +201,7 @@ df_pokemon.plot(
 plt.show() # Display the plot
 
 # ## Draw density plot of "Attack" and "Defense" columns
-# 
+#
 # kind="density"
 df_pokemon.plot(
     kind="density",
@@ -229,7 +229,7 @@ plt.show() # Display the plot
 ##-------------------------##
 
 # ## Draw density plot of "Attack" column
-# 
+#
 df_pokemon.plot.density(
     y="Attack",
     color="blue",             # Color of the density line
@@ -240,7 +240,7 @@ df_pokemon.plot.density(
 plt.show() # Display the plot
 
 # ## Draw density plot of "Attack" and "Defense" columns
-# 
+#
 df_pokemon.plot.density(
     y=["Attack", "Defense"],
     color=["blue", "red"], # Colors for each column
@@ -255,7 +255,7 @@ plt.show() # Display the plot
 ##---------------------##
 
 # ## Draw density plot of "Attack" column
-# 
+#
 df_pokemon.plot.kde(
     y="Attack",
     color="blue",             # Color of the density line
@@ -266,7 +266,7 @@ df_pokemon.plot.kde(
 plt.show() # Display the plot
 
 # ## Draw density plot of "Attack" and "Defense" columns
-# 
+#
 df_pokemon.plot.kde(
     y=["Attack", "Defense"],
     color=["blue", "red"], # Colors for each column
@@ -291,7 +291,7 @@ Also support notched box plot by setting notch=True.
 ##---------------------------##
 
 # ## Draw box plot of "Attack" column
-# 
+#
 df_pokemon.plot(
     kind="box",
     column="Attack",
@@ -303,7 +303,7 @@ df_pokemon.plot(
 plt.show() # Display the plot
 
 # ## Draw box plot of "Attack" between different "Generation"
-# 
+#
 df_pokemon.plot(
     kind="box",
     column="Attack",            # Dependent variable
@@ -322,7 +322,7 @@ plt.show() # Display the plot
 ##---------------------##
 
 # ## Draw box plot of "Attack" column
-# 
+#
 df_pokemon.plot.box(
     column="Attack",           # Dependent variable
     color="green",             # Color of the box
@@ -333,7 +333,7 @@ df_pokemon.plot.box(
 plt.show() # Display the plot
 
 # ## Draw box plot of "Attack" between different "Generation"
-# 
+#
 df_pokemon.plot.box(
     column="Attack",            # Dependent variable
     by="Generation",            # Group by "Generation" column
@@ -360,7 +360,7 @@ Useful for categorical data with a small number of categories.
 ##---------------------------##
 
 # ## Draw pie chart of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot(
@@ -375,7 +375,7 @@ generation_counts.plot(
 plt.show() # Display the plot
 
 # ## Draw subplot pie charts of "Type_1" and "Type_2" columns
-# 
+#
 type1_counts = df_pokemon['Type_1'].value_counts()
 type2_counts = df_pokemon['Type_2'].value_counts()
 
@@ -408,7 +408,7 @@ plt.show() # Display the plot
 ##---------------------##
 
 # ## Draw pie chart of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot.pie(
@@ -422,7 +422,7 @@ generation_counts.plot.pie(
 plt.show() # Display the plot
 
 # ## Draw subplot pie charts of "Type_1" and "Type_2" columns
-# 
+#
 type1_counts = df_pokemon['Type_1'].value_counts()
 type2_counts = df_pokemon['Type_2'].value_counts()
 
@@ -452,7 +452,7 @@ plt.show() # Display the plot
 # 5. Bar plot
 # =========================================================================================
 '''
-Bar plot is a graphical representation of categorical data using rectangular bars, 
+Bar plot is a graphical representation of categorical data using rectangular bars,
 where the length of each bar is proportional to the value it represents.
 
 Pandas also supports stacked and dodged bar plots by setting stacked=True/False.
@@ -463,7 +463,7 @@ Pandas also supports stacked and dodged bar plots by setting stacked=True/False.
 ##---------------------------##
 
 # ## Draw bar plot of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot(
@@ -479,10 +479,10 @@ generation_counts.plot(
 plt.show() # Display the plot
 
 # ## Draw dodged bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
-# Legendary   False  True 
-# Generation              
+# Legendary   False  True
+# Generation
 # 1             160      6
 # 2             101      5
 # 3             142     18
@@ -504,7 +504,7 @@ gen_legd_counts.plot(
 plt.show() # Display the plot
 
 # ## Draw stacked bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot(
@@ -525,7 +525,7 @@ plt.show() # Display the plot
 ##---------------------##
 
 # ## Draw bar plot of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot.bar(
@@ -540,7 +540,7 @@ generation_counts.plot.bar(
 plt.show() # Display the plot
 
 # ## Draw dodged bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot.bar(
@@ -556,7 +556,7 @@ gen_legd_counts.plot.bar(
 plt.show() # Display the plot
 
 # ## Draw stacked bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot.bar(
@@ -583,7 +583,7 @@ Horizontal bar plot is similar to a vertical bar plot, but the bars are oriented
 ##---------------------------##
 
 # ## Draw horizontal bar plot of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot(
@@ -599,7 +599,7 @@ generation_counts.plot(
 plt.show() # Display the plot
 
 # ## Draw dodged horizontal bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot(
@@ -616,7 +616,7 @@ gen_legd_counts.plot(
 plt.show() # Display the plot
 
 # ## Draw stacked horizontal bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot(
@@ -637,7 +637,7 @@ plt.show() # Display the plot
 ##----------------------##
 
 # ## Draw horizontal bar plot of "Generation" column
-# 
+#
 generation_counts = df_pokemon['Generation'].value_counts().sort_index()
 
 generation_counts.plot.barh(
@@ -652,7 +652,7 @@ generation_counts.plot.barh(
 plt.show() # Display the plot
 
 # ## Draw dodged horizontal bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot.barh(
@@ -668,7 +668,7 @@ gen_legd_counts.plot.barh(
 plt.show() # Display the plot
 
 # ## Draw stacked horizontal bar plot of "Generation" and "Legendary" columns
-# 
+#
 gen_legd_counts = pd.crosstab(df_pokemon['Generation'], df_pokemon['Legendary'])
 
 gen_legd_counts.plot.barh(
@@ -730,8 +730,8 @@ plt.show() # Display the plot
 # 8. Hexbin plot
 # =========================================================================================
 '''
-Hexbin plot is a two-dimensional histogram 
-that uses hexagonal bins to represent the density of points in a scatter plot, 
+Hexbin plot is a two-dimensional histogram
+that uses hexagonal bins to represent the density of points in a scatter plot,
 useful for visualizing the relationship between two continuous variables, especially with large datasets.
 '''
 
@@ -787,15 +787,15 @@ df_aq = (
 print(df_aq.info())
 # RangeIndex: 2068 entries, 0 to 2067
 # Data columns (total 7 columns):
-#  #   Column     Non-Null Count  Dtype              
-# ---  ------     --------------  -----              
-#  0   city       2068 non-null   object             
-#  1   country    2068 non-null   object             
+#  #   Column     Non-Null Count  Dtype
+# ---  ------     --------------  -----
+#  0   city       2068 non-null   object
+#  1   country    2068 non-null   object
 #  2   date       2068 non-null   datetime64[ns, UTC]
-#  3   location   2068 non-null   object             
-#  4   parameter  2068 non-null   object             
-#  5   value      2068 non-null   float64            
-#  6   unit       2068 non-null   object             
+#  3   location   2068 non-null   object
+#  4   parameter  2068 non-null   object
+#  5   value      2068 non-null   float64
+#  6   unit       2068 non-null   object
 # dtypes: datetime64[ns, UTC](1), float64(1), object(5)
 # memory usage: 113.2+ KB
 
@@ -804,7 +804,7 @@ print(df_aq.info())
 ##----------------------------##
 
 # ## Draw line plot of "date" vs "value" columns for city "Paris"
-# 
+#
 (
     df_aq.copy()
     .query('city == "Paris"')
@@ -826,7 +826,7 @@ print(df_aq.info())
 plt.show() # Display the plot
 
 # ## Draw line plot of "date" vs "value" columns for all cities
-# 
+#
 (
     df_aq.copy()
     .set_index("date")
@@ -851,7 +851,7 @@ plt.show() # Display the plot
 ##----------------------##
 
 # ## Draw line plot of "date" vs "value" columns for city "Paris"
-# 
+#
 (
     df_aq.copy()
     .query('city == "Paris"')
@@ -872,7 +872,7 @@ plt.show() # Display the plot
 plt.show() # Display the plot
 
 # ## Draw line plot of "date" vs "value" columns for all cities
-# 
+#
 (
     df_aq.copy()
     .set_index("date")
@@ -922,7 +922,7 @@ print(df_business)
 ##----------------------------##
 
 # ## Draw stacked (default) area plot of all columns
-# 
+#
 df_business.plot(
     kind="area",
     color=["skyblue", "orange", "green"], # Colors for each category
@@ -935,7 +935,7 @@ df_business.plot(
 plt.show() # Display the plot
 
 # ## Draw unstacked area plot of all columns
-# 
+#
 df_business.plot(
     kind="area",
     stacked=False,              # Unstacked area plot
@@ -953,7 +953,7 @@ plt.show() # Display the plot
 ##----------------------##
 
 # ## Draw stacked (default) area plot of all columns
-# 
+#
 df_business.plot.area(
     color=["skyblue", "orange", "green"], # Colors for each category
     alpha=0.5,                  # Transparency level (0 to 1)
@@ -965,7 +965,7 @@ df_business.plot.area(
 plt.show() # Display the plot
 
 # ## Draw unstacked area plot of all columns
-# 
+#
 df_business.plot.area(
     stacked=False,              # Unstacked area plot
     color=["skyblue", "orange", "green"], # Colors for each category
@@ -976,4 +976,3 @@ df_business.plot.area(
     figsize=(10, 6)             # Size of the figure
 )
 plt.show() # Display the plot
-

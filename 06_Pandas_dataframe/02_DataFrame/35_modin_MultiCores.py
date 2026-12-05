@@ -68,20 +68,20 @@ df_bac = (
     )
     .pipe(lambda df: # Split SCORE column into multiple subject columns
           df.assign(**{subj: df['SCORE'].str.extract(fr'{subj}:\s*(\d+\.\d+)', expand=False).astype(float) for subj in dict_subjects.values()})
-    ) 
+    )
     .drop(columns=['SCORE', 'BIRTHDAY', 'EXAM_LOCATION'])
     .set_index('ID')
     .pipe(lambda df: df.assign(**{col: df[col].fillna('not_attend') for col in dict_subjects.values()})) # Dummy pipe to end the chain
 )
 
 print(df_bac.head())
-#               FULL_NAME  GENDER  Math Literature  ...     English     Biology     Physics   Chemistry
-# ID                                                ...                                                
-# 18000001  DƯƠNG VIỆT AN    Male  2.00        5.5  ...  not_attend  not_attend  not_attend  not_attend
-# 18000002      ĐỖ VĂN AN    Male  5.50       5.25  ...        3.68  not_attend  not_attend  not_attend
-# 18000003     ĐỖ XUÂN AN    Male  4.50        5.5  ...        2.25  not_attend  not_attend  not_attend
-# 18000004   ĐẶNG PHÚC AN  Female  3.00        6.0  ...         1.5  not_attend  not_attend  not_attend
-# 18000005    ĐẶNG VĂN AN    Male  2.25       4.75  ...         2.0  not_attend  not_attend  not_attend
+#     FULL_NAME  GENDER  Math  Literature  Geography  History  English  Biology  Physics  Chemistry
+# ID
+# ID_00001  NAME_00001    Male  2.00        5.50       5.00      3.0      NaN      NaN      NaN        NaN
+# ID_00002  NAME_00002    Male  5.50        5.25       5.50      NaN     3.68      NaN      NaN        NaN
+# ID_00003  NAME_00003    Male  4.50        5.50       3.75      NaN     2.25      NaN      NaN        NaN
+# ID_00004  NAME_00004  Female  3.00        6.00       5.50      NaN     1.50      NaN      NaN        NaN
+# ID_00005  NAME_00005    Male  2.25        4.75       5.25      NaN     2.00      NaN      NaN        NaN
 '''
 UserWarning: <function Series.extract> is not currently supported by PandasOnRay, defaulting to pandas implementation.
 

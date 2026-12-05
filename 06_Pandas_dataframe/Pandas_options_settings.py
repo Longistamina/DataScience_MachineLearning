@@ -63,7 +63,6 @@ df_medals.info()
 # =========================================================================================
 # 1. All available options
 # =========================================================================================
-
 '''
 Use pd.describe_option() to see all available options in pandas.
 '''
@@ -135,7 +134,6 @@ print(pd.get_option("mode.sim_interactive"))    # False
 # =========================================================================================
 # 3. Setting startup options in Python/IPython environment
 # =========================================================================================
-
 '''
 Pandas and Python support setting startup options via configuration files.
 So that you don't have to set them manually every time you start a new session.
@@ -171,7 +169,7 @@ print(df_medals)
 # [2311 rows x 8 columns]
 
 # ## Change max_rows
-# 
+#
 pd.set_option("display.max_rows", 5)
 
 print(df_medals)
@@ -223,7 +221,6 @@ print(df_medals)
 # =========================================================================================
 # 5. Number formatting
 # =========================================================================================
-
 '''
 pandas also allows you to set how numbers are displayed in the console.
 This option is not set through the set_options API.
@@ -257,7 +254,6 @@ print(s / 1.0e6)
 # =========================================================================================
 # 6. Unicode formatting
 # =========================================================================================
-
 '''
 Some East Asian countries use Unicode characters whose width corresponds to two Latin characters.
 
@@ -272,7 +268,7 @@ print(df)
 # 1  日本    しのぶ
 
 # ## Enable Unicode formatting
-# 
+#
 pd.set_option("display.unicode.east_asian_width", True)
 
 print(df)

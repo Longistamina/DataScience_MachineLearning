@@ -66,7 +66,7 @@ df_pokemon = (
         }
     )
     .drop(columns=["#"])
-    .pipe(lambda df: df.set_axis(df.columns.str.strip().str.replace(r"\s+", "_", regex=True).str.replace(".", ""), axis=1))
+    .pipe(lambda df: df.set_axis(df.columns.str.strip().str.replace(r"\s+", "_", regex=True).str.replace(".", "").str.lower(), axis=1))
     .assign(Generation = c('Generation').cat.as_ordered())
 )
 
