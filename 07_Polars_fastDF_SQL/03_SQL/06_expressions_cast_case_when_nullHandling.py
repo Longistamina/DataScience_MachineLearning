@@ -2,30 +2,27 @@
 '''
 Polars SQL expressions, literals, CAST / TRY_CAST, and CASE expressions.
 
-This file continues the Polars SQL mini-guide after SELECT/FROM and WHERE.
-The goal is to show how to write computed columns in SQL, and how those SQL
-expressions map back to normal Polars expressions.
-
-Main ideas:
-1. SQL expressions in SELECT are similar to Polars expressions inside select().
-2. SQL literals such as numbers, strings, booleans, and NULL are broadcast per row.
-3. Arithmetic expressions follow SQL/Python-like operator precedence; use parentheses
-   when the intended calculation should be explicit.
-4. CAST converts data types and errors if conversion is invalid.
-5. TRY_CAST converts data types but returns NULL when conversion fails.
-6. CASE WHEN is the SQL equivalent of pl.when(...).then(...).otherwise(...).
-
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize the result.
-+ SQL single quotes are for string literals: 'small'.
-+ SQL double quotes are for identifiers/column names: "unit price".
-+ In native Polars, plain strings in pl.when().then()/otherwise() can be parsed as
-  column names, so use pl.lit("text") for string literal outputs.
+1. Arithmetic expressions in SELECT
+2. Literal values
+3. Operator precedence and parentheses
+4. Boolean expressions as computed output columns
+5. CAST: strict conversion
+6. PostgreSQL-style shorthand casts
+7. TRY_CAST: safe conversion
+8. Searched CASE WHEN expression
+9. Simple CASE expression
+10. CASE without ELSE returns NULL when no match
+11. Conditional helper functions related to CASE
+    + COALESCE(a, b, c): first non-null value
+    + IF(condition, true_value, false_value): compact CASE WHEN
+    + IFNULL(value, fallback): fallback if value is NULL
+    + NULLIF(a, b): NULL if a == b, otherwise a
+    + GREATEST(a, b, ...): row-wise greatest value
+    + LEAST(a, b, ...): row-wise smallest value
+12. Quick summary
 '''
 
 import polars as pl
-from polars import col as c
 
 # Optional display settings for tutorial output.
 pl.Config.set_tbl_rows(20)
@@ -44,7 +41,7 @@ We keep both:
 + an eager DataFrame, to show that DataFrame.sql(...) can also be used.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006],
         "customer": ["Alice", "Bob", "Alice", "Diana", "Evan", "Fiona"],
@@ -68,9 +65,7 @@ df_orders = pl.DataFrame(
     }
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (6, 12)
 # ┌──────────┬──────────┬────────┬──────────┬────────────┬───┬─────────────┬────────────┬────────────┬─────────────────┐
 # │ order_id ┆ customer ┆ region ┆ quantity ┆ unit_price ┆ … ┆ is_priority ┆ promo_code ┆ score_text ┆ order_date_text │
@@ -85,8 +80,6 @@ print(df_orders)
 # │ 1006     ┆ Fiona    ┆ South  ┆ 2        ┆ 200.000    ┆ … ┆ true        ┆ VIP        ┆ 91.0       ┆ 2024-03-15      │
 # └──────────┴──────────┴────────┴──────────┴────────────┴───┴─────────────┴────────────┴────────────┴─────────────────┘
 
-print(df_orders.schema)
-
 # =========================================================================================
 # 1. Arithmetic expressions in SELECT
 # =========================================================================================
@@ -100,20 +93,23 @@ SQL equivalent:
     SELECT quantity * unit_price AS gross_sales FROM self
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        quantity,
-        unit_price,
-        quantity * unit_price AS gross_sales,
-        quantity * unit_price * (1 - discount_rate) AS discounted_sales,
-        quantity * unit_price * (1 - discount_rate) + shipping_fee AS net_sales
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            customer,
+            quantity,
+            unit_price,
+            (quantity * unit_price) AS gross_sales,
+            (quantity * unit_price * (1 - discount_rate)) AS discounted_sales,
+            (quantity * unit_price * (1 - discount_rate) + shipping_fee) AS net_sales
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 7)
 # ┌──────────┬──────────┬──────────┬────────────┬─────────────┬──────────────────┬───────────┐
 # │ order_id ┆ customer ┆ quantity ┆ unit_price ┆ gross_sales ┆ discounted_sales ┆ net_sales │
@@ -127,17 +123,6 @@ print(out_sql.collect())
 # │ 1005     ┆ Evan     ┆ 4        ┆ 20.000     ┆ 80.000      ┆ 80.000           ┆ 84.000    │
 # │ 1006     ┆ Fiona    ┆ 2        ┆ 200.000    ┆ 400.000     ┆ 300.000          ┆ 310.000   │
 # └──────────┴──────────┴──────────┴────────────┴─────────────┴──────────────────┴───────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "customer",
-    "quantity",
-    "unit_price",
-    (c.quantity * c.unit_price).alias("gross_sales"),
-    (c.quantity * c.unit_price * (1 - c.discount_rate)).alias("discounted_sales"),
-    (c.quantity * c.unit_price * (1 - c.discount_rate) + c.shipping_fee).alias("net_sales"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 2. Literal values
@@ -155,19 +140,22 @@ Common SQL literals:
 In native Polars, the equivalent is usually pl.lit(...).
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        'online' AS sales_channel,
-        1 AS constant_one,
-        0.07 AS tax_rate,
-        TRUE AS from_sql,
-        NULL AS unknown_value
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            'online' AS sales_channel,
+            1 AS constant_one,
+            0.07 AS tax_rate,
+            TRUE AS from_sql,
+            NULL AS unknown_value
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬───────────────┬──────────────┬──────────┬──────────┬───────────────┐
 # │ order_id ┆ sales_channel ┆ constant_one ┆ tax_rate ┆ from_sql ┆ unknown_value │
@@ -182,16 +170,6 @@ print(out_sql.collect())
 # │ 1006     ┆ online        ┆ 1            ┆ 0.070    ┆ true     ┆ null          │
 # └──────────┴───────────────┴──────────────┴──────────┴──────────┴───────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    pl.lit("online").alias("sales_channel"),
-    pl.lit(1).alias("constant_one"),
-    pl.lit(0.07).alias("tax_rate"),
-    pl.lit(True).alias("from_sql"),
-    pl.lit(None).alias("unknown_value"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. Operator precedence and parentheses
 # =========================================================================================
@@ -200,18 +178,21 @@ Multiplication and division are evaluated before addition/subtraction.
 Use parentheses to make business logic explicit.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        quantity,
-        unit_price,
-        quantity + 2 * unit_price AS default_precedence,
-        (quantity + 2) * unit_price AS explicit_parentheses
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            quantity,
+            unit_price,
+            (quantity + 2 * unit_price) AS default_precedence,
+            ((quantity + 2) * unit_price) AS explicit_parentheses
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 5)
 # ┌──────────┬──────────┬────────────┬────────────────────┬──────────────────────┐
 # │ order_id ┆ quantity ┆ unit_price ┆ default_precedence ┆ explicit_parentheses │
@@ -226,15 +207,6 @@ print(out_sql.collect())
 # │ 1006     ┆ 2        ┆ 200.000    ┆ 402.000            ┆ 800.000              │
 # └──────────┴──────────┴────────────┴────────────────────┴──────────────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "quantity",
-    "unit_price",
-    (c.quantity + 2 * c.unit_price).alias("default_precedence"),
-    ((c.quantity + 2) * c.unit_price).alias("explicit_parentheses"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 4. Boolean expressions as computed output columns
 # =========================================================================================
@@ -243,19 +215,22 @@ A boolean condition does not have to be used only in WHERE.
 It can be selected as a computed boolean column.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        quantity,
-        unit_price,
-        quantity >= 3 AS is_bulk_order,
-        quantity * unit_price >= 200 AS is_high_gross_value,
-        status = 'paid' AND is_priority AS paid_priority_order
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            quantity,
+            unit_price,
+            (quantity >= 3) AS is_bulk_order,
+            (quantity * unit_price >= 200) AS is_high_gross_value,
+            ((status = 'paid') AND is_priority) AS paid_priority_order
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬──────────┬────────────┬───────────────┬─────────────────────┬─────────────────────┐
 # │ order_id ┆ quantity ┆ unit_price ┆ is_bulk_order ┆ is_high_gross_value ┆ paid_priority_order │
@@ -269,16 +244,6 @@ print(out_sql.collect())
 # │ 1005     ┆ 4        ┆ 20.000     ┆ true          ┆ false               ┆ false               │
 # │ 1006     ┆ 2        ┆ 200.000    ┆ false         ┆ true                ┆ true                │
 # └──────────┴──────────┴────────────┴───────────────┴─────────────────────┴─────────────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "quantity",
-    "unit_price",
-    (c.quantity >= 3).alias("is_bulk_order"),
-    (c.quantity * c.unit_price >= 200).alias("is_high_gross_value"),
-    ((c.status == "paid") & c.is_priority).alias("paid_priority_order"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 5. CAST: strict conversion
@@ -298,18 +263,20 @@ Polars SQL supports the common CAST(expr AS type) form. It also supports the com
 PostgreSQL-style expr::type syntax, shown in the next section.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        CAST(quantity AS float8) AS quantity_f64,
-        CAST(order_date_text AS date) AS order_date,
-        CAST(is_priority AS int4) AS priority_as_int
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            CAST(quantity AS float8) AS quantity_f64,
+            CAST(order_date_text AS date) AS order_date,
+            CAST(is_priority AS int4) AS priority_as_int
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-print(out_sql.collect_schema())
 # shape: (6, 4)
 # ┌──────────┬──────────────┬────────────┬─────────────────┐
 # │ order_id ┆ quantity_f64 ┆ order_date ┆ priority_as_int │
@@ -324,15 +291,6 @@ print(out_sql.collect_schema())
 # │ 1006     ┆ 2.000        ┆ 2024-03-15 ┆ 1               │
 # └──────────┴──────────────┴────────────┴─────────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    c.quantity.cast(pl.Float64).alias("quantity_f64"),
-    c.order_date_text.cast(pl.Date).alias("order_date"),
-    c.is_priority.cast(pl.Int32).alias("priority_as_int"),
-)
-print(out_native.collect())
-print(out_native.collect_schema())
-
 # =========================================================================================
 # 6. PostgreSQL-style shorthand casts
 # =========================================================================================
@@ -344,17 +302,19 @@ Polars SQL also supports compact PostgreSQL-style casts:
 This is shorter, but CAST(expression AS type) is usually clearer for beginners.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        quantity::float4 AS quantity_f32,
-        order_date_text::date AS order_date
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            quantity::float4 AS quantity_f32,
+            order_date_text::date AS order_date
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-print(out_sql.collect_schema())
 # shape: (6, 3)
 # ┌──────────┬──────────────┬────────────┐
 # │ order_id ┆ quantity_f32 ┆ order_date │
@@ -388,17 +348,19 @@ Native Polars equivalent:
     c.score_text.cast(pl.Float64, strict=False)
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        score_text,
-        TRY_CAST(score_text AS float8) AS score
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            score_text,
+            TRY_CAST(score_text AS float8) AS score
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-print(out_sql.collect_schema())
 # shape: (6, 3)
 # ┌──────────┬────────────┬────────┐
 # │ order_id ┆ score_text ┆ score  │
@@ -412,14 +374,6 @@ print(out_sql.collect_schema())
 # │ 1005     ┆ null       ┆ null   │
 # │ 1006     ┆ 91.0       ┆ 91.000 │
 # └──────────┴────────────┴────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "score_text",
-    c.score_text.cast(pl.Float64, strict=False).alias("score"),
-)
-print(out_native.collect())
-print(out_native.collect_schema())
 
 # =========================================================================================
 # 8. Searched CASE WHEN expression
@@ -436,22 +390,25 @@ Pattern:
     END AS new_column
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        status,
-        quantity * unit_price AS gross_sales,
-        CASE
-            WHEN status = 'cancelled' THEN 'cancelled'
-            WHEN quantity * unit_price >= 400 THEN 'very_large'
-            WHEN quantity * unit_price >= 200 THEN 'large'
-            ELSE 'regular'
-        END AS order_size
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            status,
+            (quantity * unit_price) AS gross_sales,
+            CASE
+                WHEN (status = 'cancelled') THEN 'cancelled'
+                WHEN (quantity * unit_price >= 400) THEN 'very_large'
+                WHEN (quantity * unit_price >= 200) THEN 'large'
+                ELSE 'regular'
+            END AS order_size
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 4)
 # ┌──────────┬───────────┬─────────────┬────────────┐
 # │ order_id ┆ status    ┆ gross_sales ┆ order_size │
@@ -465,21 +422,6 @@ print(out_sql.collect())
 # │ 1005     ┆ cancelled ┆ 80.000      ┆ cancelled  │
 # │ 1006     ┆ paid      ┆ 400.000     ┆ very_large │
 # └──────────┴───────────┴─────────────┴────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "status",
-    (c.quantity * c.unit_price).alias("gross_sales"),
-    pl.when(c.status == "cancelled")
-    .then(pl.lit("cancelled"))
-    .when(c.quantity * c.unit_price >= 400)
-    .then(pl.lit("very_large"))
-    .when(c.quantity * c.unit_price >= 200)
-    .then(pl.lit("large"))
-    .otherwise(pl.lit("regular"))
-    .alias("order_size"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 9. Simple CASE expression
@@ -498,21 +440,24 @@ Native Polars equivalent:
 Use chained when/then conditions, or use replace(...) for simple value mapping.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        region,
-        CASE region
-            WHEN 'East' THEN 'eastern_team'
-            WHEN 'West' THEN 'western_team'
-            WHEN 'North' THEN 'northern_team'
-            ELSE 'other_team'
-        END AS sales_team
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            region,
+            CASE region
+                WHEN 'East' THEN 'eastern_team'
+                WHEN 'West' THEN 'western_team'
+                WHEN 'North' THEN 'northern_team'
+                ELSE 'other_team'
+            END AS sales_team
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 3)
 # ┌──────────┬────────┬───────────────┐
 # │ order_id ┆ region ┆ sales_team    │
@@ -527,20 +472,6 @@ print(out_sql.collect())
 # │ 1006     ┆ South  ┆ other_team    │
 # └──────────┴────────┴───────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "region",
-    c.region.replace(
-        {
-            "East": "eastern_team",
-            "West": "western_team",
-            "North": "northern_team",
-        },
-        default="other_team",
-    ).alias("sales_team"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 10. CASE without ELSE returns NULL when no match
 # =========================================================================================
@@ -549,18 +480,21 @@ If CASE has no ELSE, unmatched rows return NULL.
 This is useful when you only want to mark some rows and leave all other rows missing.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        promo_code,
-        CASE
-            WHEN promo_code = 'VIP' THEN 'vip_customer'
-        END AS promo_segment
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            promo_code,
+            CASE
+                WHEN promo_code = 'VIP' THEN 'vip_customer'
+            END AS promo_segment
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 3)
 # ┌──────────┬────────────┬───────────────┐
 # │ order_id ┆ promo_code ┆ promo_segment │
@@ -574,16 +508,6 @@ print(out_sql.collect())
 # │ 1005     ┆            ┆ null          │
 # │ 1006     ┆ VIP        ┆ vip_customer  │
 # └──────────┴────────────┴───────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "promo_code",
-    pl.when(c.promo_code == "VIP")
-    .then(pl.lit("vip_customer"))
-    .otherwise(None)
-    .alias("promo_segment"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 11. Conditional helper functions related to CASE
@@ -603,19 +527,22 @@ Note: an empty string '' is not the same as NULL. Use NULLIF(promo_code, '') to 
 empty strings into NULL before COALESCE/IFNULL if that is the desired behavior.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        promo_code,
-        COALESCE(NULLIF(promo_code, ''), 'NO_PROMO') AS cleaned_promo_code,
-        IF(is_priority, 'priority', 'normal') AS priority_label,
-        GREATEST(quantity * unit_price, shipping_fee) AS greatest_amount,
-        LEAST(quantity * unit_price, shipping_fee) AS least_amount
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            promo_code,
+            COALESCE(NULLIF(promo_code, ''), 'NO_PROMO') AS cleaned_promo_code,
+            IF(is_priority, 'priority', 'normal') AS priority_label,
+            GREATEST(quantity * unit_price, shipping_fee) AS greatest_amount,
+            LEAST(quantity * unit_price, shipping_fee) AS least_amount
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬────────────┬────────────────────┬────────────────┬─────────────────┬──────────────┐
 # │ order_id ┆ promo_code ┆ cleaned_promo_code ┆ priority_label ┆ greatest_amount ┆ least_amount │
@@ -630,42 +557,8 @@ print(out_sql.collect())
 # │ 1006     ┆ VIP        ┆ VIP                ┆ priority       ┆ 400.000         ┆ 10.000       │
 # └──────────┴────────────┴────────────────────┴────────────────┴─────────────────┴──────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "promo_code",
-    c.promo_code.replace("", None).fill_null("NO_PROMO").alias("cleaned_promo_code"),
-    pl.when(c.is_priority).then(pl.lit("priority")).otherwise(pl.lit("normal")).alias("priority_label"),
-    pl.max_horizontal(c.quantity * c.unit_price, c.shipping_fee).alias("greatest_amount"),
-    pl.min_horizontal(c.quantity * c.unit_price, c.shipping_fee).alias("least_amount"),
-)
-print(out_native.collect())
-
 # =========================================================================================
-# 12. Using SQL expressions in an eager DataFrame
-# =========================================================================================
-'''
-DataFrame.sql(...) can also run SQL directly on an eager DataFrame.
-Depending on the Polars version and context, DataFrame.sql(...) usually returns an eager
-DataFrame, while LazyFrame.sql(...) returns a LazyFrame.
-
-For consistency in tutorial code, the earlier examples used lf_orders.sql(...).collect().
-'''
-
-out_eager_sql = df_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        quantity * unit_price AS gross_sales,
-        CASE WHEN is_priority THEN 'priority' ELSE 'normal' END AS priority_label
-    FROM self
-    """
-)
-print(out_eager_sql)
-print(type(out_eager_sql))
-
-# =========================================================================================
-# 13. Quick summary
+# 12. Quick summary
 # =========================================================================================
 '''
 Quick SQL -> native Polars map:

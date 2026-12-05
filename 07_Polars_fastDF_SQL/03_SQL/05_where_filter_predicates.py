@@ -2,23 +2,20 @@
 '''
 Polars SQL: WHERE filters and predicate expressions.
 
-This file focuses on the SQL WHERE clause and common predicates.
-It is the SQL adaptation of native Polars filtering patterns such as:
-
-    lf.filter(condition)
-    df.filter(condition)
-
-Main ideas:
-1. WHERE keeps rows where the predicate evaluates to TRUE.
-2. Rows where the predicate is FALSE or NULL are not kept.
-3. SQL uses AND / OR / NOT for boolean composition.
-4. Use parentheses when mixing AND and OR.
-5. SQL comparison predicates map naturally to native Polars comparison expressions.
-6. IN and BETWEEN are concise SQL equivalents of .is_in(...) and .is_between(...).
-7. LIKE / ILIKE / RLIKE are string-pattern predicates.
-8. IS NULL / IS NOT NULL should be used for missing values, not = NULL.
-9. IS DISTINCT FROM / IS NOT DISTINCT FROM are NULL-safe equality predicates.
-10. Boolean columns can be filtered directly or with IS TRUE / IS FALSE.
+1. Basic WHERE filter
+2. Comparison operators
+3. AND / OR / NOT
+4. Boolean columns in WHERE
+5. IN and NOT IN
+6. BETWEEN and NOT BETWEEN
+7. LIKE and ILIKE
+8. Regex predicates
+9. IS NULL and IS NOT NULL
+10. NULL behavior in normal comparisons
+11. NULL-safe equality: IS DISTINCT FROM
+12. Date predicates
+13. WHERE with SQLContext tables
+14. Quick reference and Common mistakes
 
 Important Polars SQL differences from native Polars:
 + Native Polars uses Python operators: &, |, and ~.
@@ -29,24 +26,16 @@ Important Polars SQL differences from native Polars:
 + SQL uses IS NULL, IS NOT NULL, IN, and BETWEEN.
 + In both SQL WHERE and native Polars filter(), only TRUE rows are kept.
   NULL predicates behave like unknown and are not kept.
-
-Docs checked while writing this file:
-+ https://docs.pola.rs/user-guide/sql/select/
-+ https://docs.pola.rs/api/python/stable/reference/sql/index.html
-+ https://docs.pola.rs/api/python/stable/reference/sql/operators/index.html
-+ https://docs.pola.rs/api/python/stable/reference/lazyframe/api/polars.LazyFrame.filter.html
 '''
 
 import datetime as dt
 
 import polars as pl
-from polars import col as c
-from polars.testing import assert_frame_equal
 
 # Optional display settings for tutorial output.
 pl.Config.set_tbl_rows(12)
-pl.Config.set_tbl_cols(12)
-pl.Config.set_tbl_width_chars(120)
+pl.Config.set_tbl_cols(8)
+pl.Config.set_tbl_width_chars(130)
 pl.Config.set_float_precision(2)
 
 # =========================================================================================
@@ -72,7 +61,7 @@ Columns:
 + backup_manager_id      nullable integer, for NULL-safe comparison examples
 '''
 
-df_emp = pl.DataFrame(
+lf_emp = pl.LazyFrame(
     {
         "employee_id": [1, 2, 3, 4, 5, 6, 7, 8],
         "name": ["Ada", "Bob", "Charlie", "Dana", "Evan", "Fay", "Grace", "Hana"],
@@ -98,10 +87,22 @@ df_emp = pl.DataFrame(
     schema_overrides={"dept": pl.Categorical}
 )
 
-lf_emp = df_emp.lazy()
-
-print(df_emp)
-print(df_emp.schema)
+print(lf_emp.collect())
+# shape: (8, 11)
+# ┌─────────────┬─────────┬─────────┬────────┬───┬────────────┬────────────┬────────────┬───────────────────┐
+# │ employee_id ┆ name    ┆ dept    ┆ city   ┆ … ┆ is_manager ┆ hire_date  ┆ manager_id ┆ backup_manager_id │
+# │ ---         ┆ ---     ┆ ---     ┆ ---    ┆   ┆ ---        ┆ ---        ┆ ---        ┆ ---               │
+# │ i64         ┆ str     ┆ cat     ┆ str    ┆   ┆ bool       ┆ date       ┆ i64        ┆ i64               │
+# ╞═════════════╪═════════╪═════════╪════════╪═══╪════════════╪════════════╪════════════╪═══════════════════╡
+# │ 1           ┆ Ada     ┆ IT      ┆ London ┆ … ┆ true       ┆ 2020-01-15 ┆ null       ┆ null              │
+# │ 2           ┆ Bob     ┆ HR      ┆ Paris  ┆ … ┆ false      ┆ 2021-06-01 ┆ 1          ┆ 1                 │
+# │ 3           ┆ Charlie ┆ IT      ┆ London ┆ … ┆ false      ┆ 2019-09-20 ┆ 1          ┆ null              │
+# │ 4           ┆ Dana    ┆ Finance ┆ Berlin ┆ … ┆ true       ┆ 2018-03-10 ┆ null       ┆ 4                 │
+# │ 5           ┆ Evan    ┆ IT      ┆ Lisbon ┆ … ┆ false      ┆ 2022-07-08 ┆ 3          ┆ 3                 │
+# │ 6           ┆ Fay     ┆ Finance ┆ null   ┆ … ┆ true       ┆ 2017-11-30 ┆ 3          ┆ 2                 │
+# │ 7           ┆ Grace   ┆ HR      ┆ Paris  ┆ … ┆ null       ┆ 2023-02-14 ┆ null       ┆ null              │
+# │ 8           ┆ Hana    ┆ IT      ┆ Hanoi  ┆ … ┆ false      ┆ 2024-04-05 ┆ 2          ┆ 2                 │
+# └─────────────┴─────────┴─────────┴────────┴───┴────────────┴────────────┴────────────┴───────────────────┘
 
 # =========================================================================================
 # 1. Basic WHERE filter
@@ -116,18 +117,17 @@ Rows where salary_usd is null are not kept, because the comparison evaluates to
 NULL/unknown, not TRUE.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept,
-        salary_usd
-    FROM self
-    WHERE salary_usd >= 100000
-    """
+print(
+    lf_emp
+    .sql(
+        f'''
+        SELECT employee_id, name, dept, salary_usd
+        FROM self
+        WHERE salary_usd >= {100_000}
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 4)
 # ┌─────────────┬─────────┬─────────┬────────────┐
 # │ employee_id ┆ name    ┆ dept    ┆ salary_usd │
@@ -139,17 +139,6 @@ print(out_sql.collect())
 # │ 4           ┆ Dana    ┆ Finance ┆ 130000.00  │
 # │ 5           ┆ Evan    ┆ IT      ┆ 105000.00  │
 # └─────────────┴─────────┴─────────┴────────────┘
-
-out_native = lf_emp.filter(
-    c("salary_usd") >= 100_000
-).select(
-    "employee_id",
-    "name",
-    "dept",
-    "salary_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 2. Comparison operators
@@ -168,18 +157,17 @@ Common SQL comparison operators:
 Polars SQL also supports == for equality, but = is the normal SQL spelling.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept,
-        score_2024
-    FROM self
-    WHERE dept = 'IT' AND score_2024 > 90
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, dept, score_2024
+        FROM self
+        WHERE (dept = 'IT') AND (score_2024 > 90)
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (2, 4)
 # ┌─────────────┬─────────┬──────┬────────────┐
 # │ employee_id ┆ name    ┆ dept ┆ score_2024 │
@@ -189,17 +177,6 @@ print(out_sql.collect())
 # │ 1           ┆ Ada     ┆ IT   ┆ 93.00      │
 # │ 3           ┆ Charlie ┆ IT   ┆ 96.50      │
 # └─────────────┴─────────┴──────┴────────────┘
-
-out_native = lf_emp.filter(
-    (c("dept") == "IT") & (c("score_2024") > 90)
-).select(
-    "employee_id",
-    "name",
-    "dept",
-    "score_2024",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 3. AND / OR / NOT
@@ -216,22 +193,19 @@ Always use parentheses in native Polars because Python operator precedence can b
 surprising. Parentheses are also recommended in SQL when mixing AND and OR.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept,
-        salary_usd,
-        score_2024,
-        bonus_usd
-    FROM self
-    WHERE
-        (score_2024 >= 90 OR bonus_usd IS NULL)
-        AND NOT (dept = 'HR')
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, dept, salary_usd, score_2024, bonus_usd
+        FROM self
+        WHERE
+            ((score_2024 >= 90) OR (bonus_usd IS NULL))
+            AND NOT (dept = 'HR')
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌─────────────┬─────────┬─────────┬────────────┬────────────┬───────────┐
 # │ employee_id ┆ name    ┆ dept    ┆ salary_usd ┆ score_2024 ┆ bonus_usd │
@@ -245,20 +219,6 @@ print(out_sql.collect())
 # │ 6           ┆ Fay     ┆ Finance ┆ null       ┆ 91.00      ┆ 8000.00   │
 # │ 8           ┆ Hana    ┆ IT      ┆ 99000.00   ┆ 90.00      ┆ 4000.00   │
 # └─────────────┴─────────┴─────────┴────────────┴────────────┴───────────┘
-
-out_native = lf_emp.filter(
-    ((c("score_2024") >= 90) | c("bonus_usd").is_null())
-    & ~(c("dept") == "HR")
-).select(
-    "employee_id",
-    "name",
-    "dept",
-    "salary_usd",
-    "score_2024",
-    "bonus_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 4. Boolean columns in WHERE
@@ -279,17 +239,17 @@ You can also write:
     WHERE is_manager IS FALSE
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        is_manager
-    FROM self
-    WHERE is_manager
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, is_manager
+        FROM self
+        WHERE is_manager
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 3)
 # ┌─────────────┬──────┬────────────┐
 # │ employee_id ┆ name ┆ is_manager │
@@ -301,69 +261,48 @@ print(out_sql.collect())
 # │ 6           ┆ Fay  ┆ true       │
 # └─────────────┴──────┴────────────┘
 
-out_native = lf_emp.filter(
-    c("is_manager")
-).select(
-    "employee_id",
-    "name",
-    "is_manager",
+##------------------------##
+## Explicit TRUE version. ##
+##------------------------##
+
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, is_manager
+        FROM self
+        WHERE is_manager IS TRUE
+        '''
+    )
+    .collect()
 )
 
-assert_frame_equal(out_sql.collect(), out_native.collect())
+##-------------------------##
+## Explicit FALSE version. ##
+##-------------------------##
 
-##------##
-## Explicit TRUE version.
-##------##
-
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        is_manager
-    FROM self
-    WHERE is_manager IS TRUE
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, is_manager
+        FROM self
+        WHERE is_manager IS FALSE
+        '''
+    )
+    .collect()
 )
-
-print(out_sql.collect())
-
-out_native = lf_emp.filter(
-    c("is_manager") == True
-).select(
-    "employee_id",
-    "name",
-    "is_manager",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
-##------##
-## Explicit FALSE version.
-##------##
-
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        is_manager
-    FROM self
-    WHERE is_manager IS FALSE
-    """
-)
-
-print(out_sql.collect())
-
-out_native = lf_emp.filter(
-    c("is_manager") == False
-).select(
-    "employee_id",
-    "name",
-    "is_manager",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
+# shape: (4, 3)
+# ┌─────────────┬─────────┬────────────┐
+# │ employee_id ┆ name    ┆ is_manager │
+# │ ---         ┆ ---     ┆ ---        │
+# │ i64         ┆ str     ┆ bool       │
+# ╞═════════════╪═════════╪════════════╡
+# │ 2           ┆ Bob     ┆ false      │
+# │ 3           ┆ Charlie ┆ false      │
+# │ 5           ┆ Evan    ┆ false      │
+# │ 8           ┆ Hana    ┆ false      │
+# └─────────────┴─────────┴────────────┘
 
 # =========================================================================================
 # 5. IN and NOT IN
@@ -377,18 +316,17 @@ Native Polars equivalent:
 NOT IN is equivalent to negating .is_in(...).
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept,
-        city
-    FROM self
-    WHERE dept IN ('IT', 'Finance')
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, dept, city
+        FROM self
+        WHERE dept IN ('IT', 'Finance')
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 4)
 # ┌─────────────┬─────────┬─────────┬────────┐
 # │ employee_id ┆ name    ┆ dept    ┆ city   │
@@ -403,53 +341,30 @@ print(out_sql.collect())
 # │ 8           ┆ Hana    ┆ IT      ┆ Hanoi  │
 # └─────────────┴─────────┴─────────┴────────┘
 
-out_native = lf_emp.filter(
-    c("dept").is_in(["IT", "Finance"])
-).select(
-    "employee_id",
-    "name",
-    "dept",
-    "city",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##----------------------##
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept
-    FROM self
-    WHERE dept NOT IN ('HR')
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT  employee_id, name, dept, city
+        FROM self
+        WHERE dept NOT IN ('IT')
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-# shape: (6, 3)
-# ┌─────────────┬─────────┬─────────┐
-# │ employee_id ┆ name    ┆ dept    │
-# │ ---         ┆ ---     ┆ ---     │
-# │ i64         ┆ str     ┆ cat     │
-# ╞═════════════╪═════════╪═════════╡
-# │ 1           ┆ Ada     ┆ IT      │
-# │ 3           ┆ Charlie ┆ IT      │
-# │ 4           ┆ Dana    ┆ Finance │
-# │ 5           ┆ Evan    ┆ IT      │
-# │ 6           ┆ Fay     ┆ Finance │
-# │ 8           ┆ Hana    ┆ IT      │
-# └─────────────┴─────────┴─────────┘
-
-out_native = lf_emp.filter(
-    ~c("dept").is_in(["HR"])
-).select(
-    "employee_id",
-    "name",
-    "dept",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
+# shape: (4, 4)
+# ┌─────────────┬───────┬─────────┬────────┐
+# │ employee_id ┆ name  ┆ dept    ┆ city   │
+# │ ---         ┆ ---   ┆ ---     ┆ ---    │
+# │ i64         ┆ str   ┆ cat     ┆ str    │
+# ╞═════════════╪═══════╪═════════╪════════╡
+# │ 2           ┆ Bob   ┆ HR      ┆ Paris  │
+# │ 4           ┆ Dana  ┆ Finance ┆ Berlin │
+# │ 6           ┆ Fay   ┆ Finance ┆ null   │
+# │ 7           ┆ Grace ┆ HR      ┆ Paris  │
+# └─────────────┴───────┴─────────┴────────┘
 
 # =========================================================================================
 # 6. BETWEEN and NOT BETWEEN
@@ -469,17 +384,17 @@ Native Polars equivalent:
 The default native Polars interval is also closed on both sides.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        score_2024
-    FROM self
-    WHERE score_2024 BETWEEN 90 AND 95
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, score_2024
+        FROM self
+        WHERE score_2024 BETWEEN 90 AND 95
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌─────────────┬──────┬────────────┐
 # │ employee_id ┆ name ┆ score_2024 │
@@ -492,29 +407,19 @@ print(out_sql.collect())
 # │ 8           ┆ Hana ┆ 90.00      │
 # └─────────────┴──────┴────────────┘
 
-out_native = lf_emp.filter(
-    c("score_2024").is_between(90, 95)
-).select(
-    "employee_id",
-    "name",
-    "score_2024",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##-------------------##
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        score_2024
-    FROM self
-    WHERE score_2024 NOT BETWEEN 90 AND 95
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, score_2024
+        FROM self
+        WHERE score_2024 NOT BETWEEN 90 AND 95
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌─────────────┬─────────┬────────────┐
 # │ employee_id ┆ name    ┆ score_2024 │
@@ -526,16 +431,6 @@ print(out_sql.collect())
 # │ 5           ┆ Evan    ┆ 89.50      │
 # │ 7           ┆ Grace   ┆ 84.00      │
 # └─────────────┴─────────┴────────────┘
-
-out_native = lf_emp.filter(
-    ~c("score_2024").is_between(90, 95)
-).select(
-    "employee_id",
-    "name",
-    "score_2024",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 7. LIKE and ILIKE
@@ -557,17 +452,17 @@ Use LIKE/ILIKE for SQL-style pattern matching. More general string functions are
 covered in a later SQL functions file.
 '''
 
-# Names starting with A.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name
-    FROM self
-    WHERE name LIKE 'A%'
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name
+        FROM self
+        WHERE name LIKE 'A%'
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 2)
 # ┌─────────────┬──────┐
 # │ employee_id ┆ name │
@@ -577,28 +472,20 @@ print(out_sql.collect())
 # │ 1           ┆ Ada  │
 # └─────────────┴──────┘
 
-out_native = lf_emp.filter(
-    c("name").str.starts_with("A")
-).select(
-    "employee_id",
-    "name",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##---------------------##
 
 # Names that contain "an", case-insensitive.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name
-    FROM self
-    WHERE name ILIKE '%AN%'
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name
+        FROM self
+        WHERE name ILIKE '%AN%'
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 2)
 # ┌─────────────┬──────┐
 # │ employee_id ┆ name │
@@ -610,30 +497,21 @@ print(out_sql.collect())
 # │ 8           ┆ Hana │
 # └─────────────┴──────┘
 
-out_native = lf_emp.filter(
-    c("name").str.contains("(?i)an")
-).select(
-    "employee_id",
-    "name",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##------------------------##
 
 # Cities whose second letter is "a".
 # The pattern '_a%' means: one character, then a, then anything.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        city
-    FROM self
-    WHERE city LIKE '_a%'
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name
+        FROM self
+        WHERE city LIKE '_a%'
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 3)
 # ┌─────────────┬───────┬───────┐
 # │ employee_id ┆ name  ┆ city  │
@@ -644,16 +522,6 @@ print(out_sql.collect())
 # │ 7           ┆ Grace ┆ Paris │
 # │ 8           ┆ Hana  ┆ Hanoi │
 # └─────────────┴───────┴───────┘
-
-out_native = lf_emp.filter(
-    c("city").str.contains(r"^.a")
-).select(
-    "employee_id",
-    "name",
-    "city",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 8. Regex predicates
@@ -669,16 +537,18 @@ Keep SQL LIKE and regex separate in your head:
 + RLIKE / REGEXP uses regular expressions.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name
-    FROM self
-    WHERE name RLIKE '^D|e$'
-    """
+# '^D|e$' means matching strings start with "D" or end with "e"
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name
+        FROM self
+        WHERE name RLIKE '^D|e$'
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 2)
 # ┌─────────────┬─────────┐
 # │ employee_id ┆ name    │
@@ -690,30 +560,20 @@ print(out_sql.collect())
 # │ 7           ┆ Grace   │
 # └─────────────┴─────────┘
 
-out_native = lf_emp.filter(
-    c("name").str.contains(r"^D|e$")
-).select(
-    "employee_id",
-    "name",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##------------------------##
 
 # Equivalent PostgreSQL-style regex operator.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name
-    FROM self
-    WHERE name ~ '^D|e$'
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name
+        FROM self
+        WHERE name ~ '^D|e$'
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 9. IS NULL and IS NOT NULL
@@ -724,25 +584,26 @@ Use IS NULL / IS NOT NULL for missing values.
 Do NOT write:
     WHERE bonus_usd = NULL
 
-In SQL, NULL means unknown/missing. Equality comparisons against NULL are not the
-right tool for missing-value detection.
+In SQL, NULL means unknown/missing.
+Equality comparisons against NULL are not the right tool
+for missing-value detection.
 
 Native Polars equivalents:
     c("bonus_usd").is_null()
     c("bonus_usd").is_not_null()
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        bonus_usd
-    FROM self
-    WHERE bonus_usd IS NULL
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, bonus_usd
+        FROM self
+        WHERE bonus_usd IS NULL
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (2, 3)
 # ┌─────────────┬───────┬───────────┐
 # │ employee_id ┆ name  ┆ bonus_usd │
@@ -753,29 +614,19 @@ print(out_sql.collect())
 # │ 7           ┆ Grace ┆ null      │
 # └─────────────┴───────┴───────────┘
 
-out_native = lf_emp.filter(
-    c("bonus_usd").is_null()
-).select(
-    "employee_id",
-    "name",
-    "bonus_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##---------------------------------##
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        bonus_usd
-    FROM self
-    WHERE bonus_usd IS NOT NULL
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, bonus_usd
+        FROM self
+        WHERE bonus_usd IS NOT NULL
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 3)
 # ┌─────────────┬─────────┬───────────┐
 # │ employee_id ┆ name    ┆ bonus_usd │
@@ -789,16 +640,6 @@ print(out_sql.collect())
 # │ 6           ┆ Fay     ┆ 8000.00   │
 # │ 8           ┆ Hana    ┆ 4000.00   │
 # └─────────────┴─────────┴───────────┘
-
-out_native = lf_emp.filter(
-    c("bonus_usd").is_not_null()
-).select(
-    "employee_id",
-    "name",
-    "bonus_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 10. NULL behavior in normal comparisons
@@ -816,18 +657,21 @@ Native Polars filter() behaves similarly: rows where the predicate is null are
 not kept.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        salary_usd,
-        salary_usd > 100000 AS high_salary_predicate
-    FROM self
-    WHERE salary_usd > 100000
-    """
+print(
+    lf_emp
+    .sql(
+        f'''
+        SELECT
+            employee_id,
+            name,
+            salary_usd,
+            (salary_usd > {100_000}) AS high_salary_predicate
+        FROM self
+        WHERE salary_usd > {100_000}
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 4)
 # ┌─────────────┬─────────┬────────────┬───────────────────────┐
 # │ employee_id ┆ name    ┆ salary_usd ┆ high_salary_predicate │
@@ -841,33 +685,20 @@ print(out_sql.collect())
 # └─────────────┴─────────┴────────────┴───────────────────────┘
 '''null values are all filtered out'''
 
-out_native = lf_emp.with_columns(
-    (c("salary_usd") > 100_000).alias("high_salary_predicate")
-).filter(
-    c("salary_usd") > 100_000
-).select(
-    "employee_id",
-    "name",
-    "salary_usd",
-    "high_salary_predicate",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##---------------------------------##
 
 # If you want to keep rows where salary is high OR missing, say that explicitly.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        salary_usd
-    FROM self
-    WHERE salary_usd > 100000 OR salary_usd IS NULL
-    """
+print(
+    lf_emp
+    .sql(
+        f'''
+        SELECT employee_id, name, salary_usd
+        FROM self
+        WHERE (salary_usd > {100_000}) OR (salary_usd IS NULL)
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 3)
 # ┌─────────────┬─────────┬────────────┐
 # │ employee_id ┆ name    ┆ salary_usd │
@@ -880,16 +711,6 @@ print(out_sql.collect())
 # │ 5           ┆ Evan    ┆ 105000.00  │
 # │ 6           ┆ Fay     ┆ null       │
 # └─────────────┴─────────┴────────────┘
-
-out_native = lf_emp.filter(
-    (c("salary_usd") > 100_000) | c("salary_usd").is_null()
-).select(
-    "employee_id",
-    "name",
-    "salary_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 11. NULL-safe equality: IS DISTINCT FROM
@@ -909,18 +730,17 @@ Native Polars can express the same logic manually:
     equal_non_null OR both_null
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        manager_id,
-        backup_manager_id
-    FROM self
-    WHERE manager_id IS NOT DISTINCT FROM backup_manager_id
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, manager_id, backup_manager_id
+        FROM self
+        WHERE manager_id IS NOT DISTINCT FROM backup_manager_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 4)
 # ┌─────────────┬───────┬────────────┬───────────────────┐
 # │ employee_id ┆ name  ┆ manager_id ┆ backup_manager_id │
@@ -934,36 +754,19 @@ print(out_sql.collect())
 # │ 8           ┆ Hana  ┆ 2          ┆ 2                 │
 # └─────────────┴───────┴────────────┴───────────────────┘
 
-null_safe_equal = (
-    (c("manager_id") == c("backup_manager_id")).fill_null(False)
-    | (c("manager_id").is_null() & c("backup_manager_id").is_null())
-)
-
-out_native = lf_emp.filter(
-    null_safe_equal
-).select(
-    "employee_id",
-    "name",
-    "manager_id",
-    "backup_manager_id",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##------------------------------------##
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        manager_id,
-        backup_manager_id
-    FROM self
-    WHERE manager_id IS DISTINCT FROM backup_manager_id
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, manager_id, backup_manager_id
+        FROM self
+        WHERE manager_id IS DISTINCT FROM backup_manager_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 4)
 # ┌─────────────┬─────────┬────────────┬───────────────────┐
 # │ employee_id ┆ name    ┆ manager_id ┆ backup_manager_id │
@@ -975,43 +778,20 @@ print(out_sql.collect())
 # │ 6           ┆ Fay     ┆ 3          ┆ 2                 │
 # └─────────────┴─────────┴────────────┴───────────────────┘
 
-out_native = lf_emp.filter(
-    ~null_safe_equal
-).select(
-    "employee_id",
-    "name",
-    "manager_id",
-    "backup_manager_id",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 ##-------------------------------------------##
 
 # Same as IS NOT DISTINCT FROM, using the shorthand <=> operator.
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        manager_id,
-        backup_manager_id
-    FROM self
-    WHERE manager_id <=> backup_manager_id
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, manager_id, backup_manager_id
+        FROM self
+        WHERE manager_id <=> backup_manager_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
-
-out_native = lf_emp.filter(
-    null_safe_equal
-).select(
-    "employee_id",
-    "name",
-    "manager_id",
-    "backup_manager_id",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
 
 # =========================================================================================
 # 12. Date predicates
@@ -1029,17 +809,17 @@ Native Polars equivalent:
 More temporal SQL functions are covered later.
 '''
 
-out_sql = lf_emp.sql(
-    """
-    SELECT
-        employee_id,
-        name,
-        hire_date
-    FROM self
-    WHERE EXTRACT(YEAR FROM hire_date) >= 2021
-    """
+print(
+    lf_emp
+    .sql(
+        '''
+        SELECT employee_id, name, hire_date
+        FROM self
+        WHERE EXTRACT(YEAR FROM hire_date) >= 2021
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌─────────────┬───────┬────────────┐
 # │ employee_id ┆ name  ┆ hire_date  │
@@ -1052,18 +832,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana  ┆ 2024-04-05 │
 # └─────────────┴───────┴────────────┘
 
-##---------------------------------------------##
-
-out_native = lf_emp.filter(
-    c("hire_date").dt.year() >= 2021
-).select(
-    "employee_id",
-    "name",
-    "hire_date",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 # =========================================================================================
 # 13. WHERE with SQLContext tables
 # =========================================================================================
@@ -1074,18 +842,16 @@ The same WHERE predicates work with named tables inside SQLContext.
 '''
 
 ctx = pl.SQLContext(employees=lf_emp)
-out_sql = ctx.execute(
-    """
-    SELECT
-        employee_id,
-        name,
-        dept,
-        salary_usd
-    FROM employees
-    WHERE dept = 'Finance' AND salary_usd >= 100000
-    """
+print(
+    ctx.execute(
+        """
+        SELECT employee_id, name, dept, salary_usd
+        FROM employees
+        WHERE dept = 'Finance' AND salary_usd >= 100000
+        """
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 4)
 # ┌─────────────┬──────┬─────────┬────────────┐
 # │ employee_id ┆ name ┆ dept    ┆ salary_usd │
@@ -1095,19 +861,8 @@ print(out_sql.collect())
 # │ 4           ┆ Dana ┆ Finance ┆ 130000.00  │
 # └─────────────┴──────┴─────────┴────────────┘
 
-out_native = lf_emp.filter(
-    (c("dept") == "Finance") & (c("salary_usd") >= 100_000)
-).select(
-    "employee_id",
-    "name",
-    "dept",
-    "salary_usd",
-)
-
-assert_frame_equal(out_sql.collect(), out_native.collect())
-
 # =========================================================================================
-# 14. Quick reference
+# 14. Quick reference and Common mistakes
 # =========================================================================================
 '''
 Quick pandas/native Polars/SQL mapping:
