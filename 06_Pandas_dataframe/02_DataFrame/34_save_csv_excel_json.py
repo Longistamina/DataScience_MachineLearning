@@ -10,7 +10,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from pandas import col as c
 
 save_dir = Path.home().rglob("*/06_Pandas_dataframe/save")
 save_dir = next(save_dir)
@@ -21,7 +20,7 @@ df = pd.DataFrame(
         'Age': [25, 30, 35, np.nan],
         'City': ['New York', 'Paris', 'Berlin', 'Tokyo'],
         'Salary': [50000.75, 60000.50, 75000.25, 90000.00],
-        'Date': pd.date_range('2023-01-01', periods=4, freq='M')
+        'Date': pd.date_range('2023-01-01', periods=4, freq='ME')
     }
 )
 
@@ -51,7 +50,8 @@ df.to_excel(
     excel_writer=save_dir/'df_to.xlsx',
     sheet_name='Sheet1',  # Name of the sheet in the Excel file
     index=False,         # Do not write row indices
-    na_rep=np.nan         # Represent NaN values as np.nan (empty) in the Excel file
+    na_rep=np.nan,         # Represent NaN values as np.nan (empty) in the Excel file    na_rep=np.nan,
+    engine_kwargs={'options': {'nan_inf_to_errors': True}}
 )
 
 # =========================================================================================

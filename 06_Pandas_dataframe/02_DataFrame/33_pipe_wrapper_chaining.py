@@ -1,5 +1,5 @@
 '''
-Chaining Methods is a technique in Pandas that allows you to apply multiple methods to a DataFrame or Series in a single line of code. This approach can make your code more concise and readable 
+Chaining Methods is a technique in Pandas that allows you to apply multiple methods to a DataFrame or Series in a single line of code. This approach can make your code more concise and readable
 by reducing the need for intermediate variables.
 
 (
@@ -12,16 +12,15 @@ by reducing the need for intermediate variables.
 ##------------------------------##
 
 1. General Chaining Methods
-
 2. Apply with .pipe() for custom functions
-
 3. Apply with .groupby()
-
 4. Apply with .plot() / .plot.method()
 
-5. All-in-one workflow example
+5. Enhance readability with `pipe(udf)`
+6. Use `wraps` decorator to log more information
 '''
 
+from functools import wraps
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -144,7 +143,42 @@ df_pokemon.plot.box(
 plt.show() # Display the plot
 
 # =========================================================================================
-# 5. All-in-one workflow
+# 5. Enhance readability with `pipe(udf)`
+# =========================================================================================
+
+def read_pokemon_csv(data_dir: str | Path) -> pd.DataFrame:
+    return pd.read_csv(Path(data_dir)/"pokemon.csv")
+
+def clean_columns_name(df: pd.DataFrame) -> pd.DataFrame:
+    return df.set_axis(df.columns.str.strip().str.replace(r"\s+", "_", regex=True).str.replace(".", "").str.lower(), axis=1)
+
+def convert_to_boolean(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.assign(**{col: c(col).astype('bool') for col in columns})
+
+def convert_to_category(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.assign(**{col: c(col).astype('category') for col in columns})
+
+def convert_to_ordered(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.assign(**{col: c(col).astype('category').cat.as_ordered() for col in columns})
+
+##--------------------##
+
+df_pokemon = (
+    read_pokemon_csv(data_dir=data_dir)
+    .drop(columns=['#'])
+    .pipe(clean_columns_name)
+    .pipe(convert_to_boolean, 'legendary')
+    .pipe(convert_to_category, 'type_1', 'type_2')
+    .pipe(convert_to_ordered, 'generation')
+)
+
+print(df_pokemon.head())
+
+# =========================================================================================
+# 6. Use `wraps` decorator to log more information
 # =========================================================================================
 
 dict_subjects = {
@@ -167,16 +201,25 @@ dict_translate = {
     'Trường Đại học Công nghiệp Tp. HCM': 'IUH' # IUH: Industrial University of Ho Chi Minh City
 }
 
-def rename_subjects(subjects_str):
-    for viet, eng in dict_subjects.items():
-        subjects_str = subjects_str.replace(viet, eng)
-    return subjects_str
+##-------------------##
+
+def log_shape(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        result = func(*args, **kwargs)
+        print(f"{func.__name__}: {result.shape}")
+        return result
+    return wrapper
 
 ##-------------------##
 
-df_bac = (
-    pd.read_excel(data_dir/"Baccalaureate_2016.xlsx")
-    .rename(columns={ # Change column names to English
+@log_shape
+def read_bac2016_excel(data_dir: str | Path) -> pd.DataFrame:
+    return pd.read_excel(Path(data_dir)/"Baccalaureate_2016.xlsx")
+
+@log_shape
+def colnames_to_english(df: pd.DataFrame) -> pd.DataFrame:
+    return df.rename(columns={ # Change column names to English
         "SOBAODANH": "ID",
         "HO_TEN": "FULL_NAME",
         "NGAY_SINH": "BIRTHDAY",
@@ -184,23 +227,63 @@ df_bac = (
         "GIOI_TINH": "GENDER",
         "DIEM_THI": "SCORE",
     })
-    .assign(SCORE = lambda df: df['SCORE'].apply(rename_subjects)) # Change subject names into English
-    .replace(to_replace=dict_translate) # Translate other values into English
-    .assign(
-        BIRTHDAY = lambda df: pd.to_datetime(df['BIRTHDAY'], format='%d/%m/%Y', errors='coerce'), # Convert BIRTHDAY to datetime
-        EXAM_LOCATION = c('EXAM_LOCATION').astype('category'), # Convert EXAM_LOCATION to category
-        GENDER = c('GENDER').astype('category'), # Convert GENDER to category
-    )
-    .pipe(lambda df: # Split SCORE column into multiple subject columns
-          df.assign(**{subj: df['SCORE'].str.extract(fr'{subj}:\s*(\d+\.\d+)', expand=False).astype(float) for subj in dict_subjects.values()})
-    ) 
-    .drop(columns=['SCORE', 'BIRTHDAY', 'EXAM_LOCATION'])
-    .set_index('ID') 
-)
 
-print(df_bac.head())
+@log_shape
+def score_subjects_to_english(df: pd.DataFrame) -> pd.DataFrame:
+    def rename_subjects(subjects_str):
+        for viet, eng in dict_subjects.items():
+            subjects_str = subjects_str.replace(viet, eng)
+        return subjects_str
+    return df.assign(SCORE = lambda df: df['SCORE'].apply(rename_subjects))
+
+@log_shape
+def remaining_values_to_english(df: pd.DataFrame) -> pd.DataFrame:
+    return df.replace(to_replace=dict_translate)
+
+@log_shape
+def to_category(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.assign(**{col: c(col).astype('category') for col in columns})
+
+@log_shape
+def to_datetime(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.assign(**{col: pd.to_datetime(df[col], format='%d/%m/%Y', errors='coerce') for col in columns})
+
+@log_shape
+def extract_subjects_to_columns(df: pd.DataFrame, *subjects) -> pd.DataFrame:
+    subjects = [str(subj) for subj in subjects]
+    return df.assign(**{subj: df['SCORE'].str.extract(fr'{subj}:\s*(\d+\.*\d*)', expand=False).astype(float) for subj in subjects})
+
+@log_shape
+def drop_cols_log(df: pd.DataFrame, *columns) -> pd.DataFrame:
+    columns = [str(col) for col in columns]
+    return df.drop(columns=columns)
+
+##-------------------##
+
+print(
+    read_bac2016_excel(data_dir)
+    .pipe(colnames_to_english)
+    .pipe(score_subjects_to_english)
+    .pipe(remaining_values_to_english)
+    .pipe(to_category, 'EXAM_LOCATION', 'GENDER')
+    .pipe(to_datetime, 'BIRTHDAY')
+    .pipe(extract_subjects_to_columns, *dict_subjects.values())
+    .pipe(drop_cols_log, 'SCORE', 'BIRTHDAY', 'EXAM_LOCATION')
+    .set_index('ID')
+    .head()
+)
+# read_bac2016_excel: (34826, 6)
+# colnames_to_english: (34826, 6)
+# score_subjects_to_english: (34826, 6)
+# remaining_values_to_english: (34826, 6)
+# to_category: (34826, 6)
+# to_datetime: (34826, 6)
+# extract_subjects_to_columns: (34826, 14)
+# drop_cols_log: (34826, 11)
 #                FULL_NAME  GENDER  Math  Literature  Geography  History  English  Biology  Physics  Chemistry
-# ID                                                                                                          
+# ID
 # 018000001  DƯƠNG VIỆT AN    Male  2.00        5.50       5.00      3.0      NaN      NaN      NaN        NaN
 # 018000002      ĐỖ VĂN AN    Male  5.50        5.25       5.50      NaN     3.68      NaN      NaN        NaN
 # 018000003     ĐỖ XUÂN AN    Male  4.50        5.50       3.75      NaN     2.25      NaN      NaN        NaN
