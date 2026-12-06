@@ -3,13 +3,49 @@ Main ideas:
 # String operations cover case conversion, trimming, length, substring, replacement,
    regex tests, concatenation, splitting, and string-to-date/time parsing.
 
-# In native Polars, the equivalents usually live under: c("name").str....
+1. String case functions:
+    + LOWER(expr)
+    + UPPER(expr)
+    + INITCAP(expr)
 
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize.
-+ SQL functions are not always named exactly the same as native Polars expression methods.
-+ Some string positions in SQL are 1-indexed, such as SUBSTR(..., start, ...) and SPLIT_PART(..., n).
+2. Trimming and padding strings:
+    + TRIM(expr)
+    + LTRIM(expr)
+    + RTRIM(expr)
+    + TRIM(LEADING char FROM expr)
+    + TRIM(TRAILING char FROM expr)
+    + LPAD(expr, length, fill)
+    + RPAD(expr, length, fill)
+
+3. String length, byte length, and bit length:
+    + LENGTH(expr)       -> character length
+    + OCTET_LENGTH(expr) -> byte length
+    + BIT_LENGTH(expr)   -> bit length
+
+4. Substrings and positions:
+    + LEFT(expr, n)
+    + RIGHT(expr, n)
+    + SUBSTR(expr, start, length)
+    + SUBSTRING(expr FROM start FOR length)
+    + STRPOS(expr, substring)
+    + POSITION(substring IN expr)
+
+5. Replace, regex, starts/ends with:
+    + REPLACE(expr, old, new)
+    + STARTS_WITH(expr, prefix)
+    + ENDS_WITH(expr, suffix)
+    + REGEXP_LIKE(expr, pattern)
+
+6. Concatenating strings:
+    + expr || expr
+    + CONCAT(expr1, expr2, ...)
+    + CONCAT_WS(separator, expr1, expr2, ...)
+
+7. Splitting strings:
+    + SPLIT_PART(expr, delimiter, n)
+    + STRING_TO_ARRAY(expr, delimiter)
+
+8. Quick map
 '''
 
 import datetime as dt
@@ -35,7 +71,7 @@ We use one table that contains:
 + Date, Datetime, Time, and text date/time columns.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006],
         "customer": [" Alice ", "bob", "CHARLIE", "Diana", "evan", "FIONA"],
@@ -99,9 +135,7 @@ df_orders = pl.DataFrame(
     }
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (6, 17)
 # ┌──────────┬──────────┬────────┬──────────────┬──────────────┬───┬─────────────┬─────────────┬─────────────┬───────────┐
 # │ order_id ┆ customer ┆ region ┆ product      ┆ product_code ┆ … ┆ order_dt    ┆ date_text_i ┆ date_text_l ┆ time_text │
@@ -123,7 +157,7 @@ print(df_orders)
 # │          ┆          ┆        ┆              ┆              ┆   ┆ 20:15:45    ┆             ┆ 2024        ┆           │
 # └──────────┴──────────┴────────┴──────────────┴──────────────┴───┴─────────────┴─────────────┴─────────────┴───────────┘
 
-print(df_orders.schema)
+print(lf_orders.collect_schema())
 # Schema({'order_id': Int64, 'customer': String, 'region': String, 'product': String, 'product_code': String, 'comment': String, 'quantity': Int64, 'unit_price': Float64, 'discount_rate': Float64, 'profit_change': Float64, 'score': Float64, 'order_date': Date, 'order_time': Time, 'order_dt': Datetime(time_unit='us', time_zone=None), 'date_text_iso': String, 'date_text_long': String, 'time_text': String})
 
 # =========================================================================================
@@ -141,18 +175,21 @@ Native Polars equivalents:
 + c("customer").str.to_titlecase()
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        LOWER(customer) AS customer_lower,
-        UPPER(customer) AS customer_upper,
-        INITCAP(customer) AS customer_title
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            customer,
+            LOWER(customer) AS customer_lower,
+            UPPER(customer) AS customer_upper,
+            INITCAP(customer) AS customer_title
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 5)
 # ┌──────────┬──────────┬────────────────┬────────────────┬────────────────┐
 # │ order_id ┆ customer ┆ customer_lower ┆ customer_upper ┆ customer_title │
@@ -166,15 +203,6 @@ print(out_sql.collect())
 # │ 1005     ┆ evan     ┆ evan           ┆ EVAN           ┆ Evan           │
 # │ 1006     ┆ FIONA    ┆ fiona          ┆ FIONA          ┆ Fiona          │
 # └──────────┴──────────┴────────────────┴────────────────┴────────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "customer",
-    c("customer").str.to_lowercase().alias("customer_lower"),
-    c("customer").str.to_uppercase().alias("customer_upper"),
-    c("customer").str.to_titlecase().alias("customer_title"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 2. Trimming and padding strings
@@ -192,20 +220,23 @@ Common SQL whitespace/string cleanup functions:
 Native Polars equivalents use the .str namespace.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        comment,
-        TRIM(comment) AS comment_trimmed,
-        LTRIM(comment) AS comment_left_trimmed,
-        RTRIM(comment) AS comment_right_trimmed,
-        LPAD(region, 8, '.') AS region_left_padded,
-        RPAD(region, 8, '.') AS region_right_padded
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            comment,
+            TRIM(comment) AS comment_trimmed,
+            LTRIM(comment) AS comment_left_trimmed,
+            RTRIM(comment) AS comment_right_trimmed,
+            LPAD(region, 8, '.') AS region_left_padded,
+            RPAD(region, 8, '.') AS region_right_padded
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 7)
 # ┌──────────┬─────────────────┬─────────────────┬─────────────────┬─────────────────┬─────────────────┬─────────────────┐
 # │ order_id ┆ comment         ┆ comment_trimmed ┆ comment_left_tr ┆ comment_right_t ┆ region_left_pad ┆ region_right_pa │
@@ -222,17 +253,6 @@ print(out_sql.collect())
 # │ 1006     ┆ null            ┆ null            ┆ null            ┆ null            ┆ ...South        ┆ South...        │
 # └──────────┴─────────────────┴─────────────────┴─────────────────┴─────────────────┴─────────────────┴─────────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "comment",
-    c("comment").str.strip_chars().alias("comment_trimmed"),
-    c("comment").str.strip_chars_start().alias("comment_left_trimmed"),
-    c("comment").str.strip_chars_end().alias("comment_right_trimmed"),
-    c("region").str.pad_start(8, ".").alias("region_left_padded"),
-    c("region").str.pad_end(8, ".").alias("region_right_padded"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. String length, byte length, and bit length
 # =========================================================================================
@@ -246,18 +266,21 @@ For ASCII text, byte length is usually the same as character length.
 For non-ASCII text, byte length can be larger than character length.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        product,
-        LENGTH(product) AS n_chars,
-        OCTET_LENGTH(product) AS n_bytes,
-        BIT_LENGTH(product) AS n_bits
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            product,
+            LENGTH(product) AS n_chars,
+            OCTET_LENGTH(product) AS n_bytes,
+            BIT_LENGTH(product) AS n_bits
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 5)
 # ┌──────────┬────────────────┬─────────┬─────────┬────────┐
 # │ order_id ┆ product        ┆ n_chars ┆ n_bytes ┆ n_bits │
@@ -271,15 +294,6 @@ print(out_sql.collect())
 # │ 1005     ┆ delta cable    ┆ 11      ┆ 11      ┆ 88     │
 # │ 1006     ┆ Pro Stand      ┆ 9       ┆ 9       ┆ 72     │
 # └──────────┴────────────────┴─────────┴─────────┴────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "product",
-    c("product").str.len_chars().alias("n_chars"),
-    c("product").str.len_bytes().alias("n_bytes"),
-    (c("product").str.len_bytes() * 8).alias("n_bits"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 4. Substrings and positions
@@ -298,20 +312,23 @@ Important:
 + STRPOS returns 1-indexed positions; 0 means not found.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        product_code,
-        LEFT(product_code, 2) AS code_prefix,
-        RIGHT(product_code, 2) AS country_code,
-        SUBSTR(product_code, 4, 3) AS middle_digits,
-        SUBSTRING(product_code FROM 4 FOR 3) AS middle_digits_alt,
-        STRPOS(product, 'a') AS first_a_position
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            product_code,
+            LEFT(product_code, 2) AS code_prefix,
+            RIGHT(product_code, 2) AS country_code,
+            SUBSTR(product_code, 4, 3) AS middle_digits,
+            SUBSTRING(product_code FROM 4 FOR 3) AS middle_digits_alt,
+            STRPOS(product, 'a') AS first_a_position
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 7)
 # ┌──────────┬──────────────┬─────────────┬──────────────┬───────────────┬───────────────────┬──────────────────┐
 # │ order_id ┆ product_code ┆ code_prefix ┆ country_code ┆ middle_digits ┆ middle_digits_alt ┆ first_a_position │
@@ -326,18 +343,6 @@ print(out_sql.collect())
 # │ 1006     ┆ ST-006-US    ┆ ST          ┆ US           ┆ 006           ┆ 006               ┆ 7                │
 # └──────────┴──────────────┴─────────────┴──────────────┴───────────────┴───────────────────┴──────────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "product_code",
-    c("product_code").str.slice(0, 2).alias("code_prefix"),
-    c("product_code").str.tail(2).alias("country_code"),
-    c("product_code").str.slice(3, 3).alias("middle_digits"),
-    c("product_code").str.slice(3, 3).alias("middle_digits_alt"),
-    # Native Polars string positions are usually 0-indexed; add 1 for SQL-like positions.
-    (c("product").str.find("a") + 1).fill_null(0).alias("first_a_position"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 5. Replace, regex, starts/ends with
 # =========================================================================================
@@ -351,19 +356,22 @@ Useful SQL string predicates/transforms:
 REGEXP_LIKE is useful in SELECT as a boolean computed column, not only inside WHERE.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        product,
-        REPLACE(product, ' ', '_') AS product_underscore,
-        STARTS_WITH(LOWER(product), 'alpha') AS starts_alpha,
-        ENDS_WITH(product_code, 'US') AS ships_to_us,
-        REGEXP_LIKE(product_code, '^[A-Z]{2}-[0-9]{3}-[A-Z]{2}$') AS valid_code_pattern
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            product,
+            REPLACE(product, ' ', '_') AS product_underscore,
+            STARTS_WITH(LOWER(product), 'alpha') AS starts_alpha,
+            ENDS_WITH(product_code, 'US') AS ships_to_us,
+            REGEXP_LIKE(product_code, '^[A-Z]{2}-[0-9]{3}-[A-Z]{2}$') AS valid_code_pattern
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬────────────────┬────────────────────┬──────────────┬─────────────┬────────────────────┐
 # │ order_id ┆ product        ┆ product_underscore ┆ starts_alpha ┆ ships_to_us ┆ valid_code_pattern │
@@ -378,16 +386,6 @@ print(out_sql.collect())
 # │ 1006     ┆ Pro Stand      ┆ Pro_Stand          ┆ false        ┆ true        ┆ true               │
 # └──────────┴────────────────┴────────────────────┴──────────────┴─────────────┴────────────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "product",
-    c("product").str.replace_all(" ", "_").alias("product_underscore"),
-    c("product").str.to_lowercase().str.starts_with("alpha").alias("starts_alpha"),
-    c("product_code").str.ends_with("US").alias("ships_to_us"),
-    c("product_code").str.contains(r"^[A-Z]{2}-[0-9]{3}-[A-Z]{2}$").alias("valid_code_pattern"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 6. Concatenating strings
 # =========================================================================================
@@ -400,24 +398,27 @@ Common SQL string concatenation patterns:
 CONCAT_WS is convenient when you want a separator between pieces.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        region,
-        TRIM(customer) || ' from ' || region AS customer_region_text,
-        CONCAT(product_code, ': ', product) AS product_label,
-        CONCAT_WS(' / ', region, product_code, status_text) AS route_label
-    FROM (
+print(
+    lf_orders
+    .sql(
+        '''
         SELECT
-            *,
-            CASE WHEN discount_rate > 0 THEN 'discounted' ELSE 'regular' END AS status_text
-        FROM self
+            order_id,
+            customer,
+            region,
+            TRIM(customer) || ' from ' || region AS customer_region_text,
+            CONCAT(product_code, ': ', product) AS product_label,
+            CONCAT_WS(' / ', region, product_code, status_text) AS route_label
+        FROM (
+            SELECT
+                *,
+                CASE WHEN discount_rate > 0 THEN 'discounted' ELSE 'regular' END AS status_text
+            FROM self
+        )
+        '''
     )
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬──────────┬────────┬──────────────────────┬───────────────────────────┬────────────────────────────────┐
 # │ order_id ┆ customer ┆ region ┆ customer_region_text ┆ product_label             ┆ route_label                    │
@@ -432,25 +433,6 @@ print(out_sql.collect())
 # │ 1006     ┆ FIONA    ┆ South  ┆ FIONA from South     ┆ ST-006-US: Pro Stand      ┆ South / ST-006-US / discounted │
 # └──────────┴──────────┴────────┴──────────────────────┴───────────────────────────┴────────────────────────────────┘
 
-out_native = (
-    lf_orders
-    .with_columns(
-        pl.when(c("discount_rate") > 0)
-        .then(pl.lit("discounted"))
-        .otherwise(pl.lit("regular"))
-        .alias("status_text")
-    )
-    .select(
-        "order_id",
-        "customer",
-        "region",
-        pl.concat_str(c("customer").str.strip_chars(), pl.lit(" from "), c("region")).alias("customer_region_text"),
-        pl.concat_str(c("product_code"), pl.lit(": "), c("product")).alias("product_label"),
-        pl.concat_str(c("region"), c("product_code"), c("status_text"), separator=" / ").alias("route_label"),
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 7. Splitting strings
 # =========================================================================================
@@ -464,19 +446,22 @@ Important:
 + STRING_TO_ARRAY returns a List/String column in Polars.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        product_code,
-        SPLIT_PART(product_code, '-', 1) AS category_code,
-        SPLIT_PART(product_code, '-', 2) AS numeric_code,
-        SPLIT_PART(product_code, '-', 3) AS market_code,
-        STRING_TO_ARRAY(product_code, '-') AS code_parts
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            product_code,
+            SPLIT_PART(product_code, '-', 1) AS category_code,
+            SPLIT_PART(product_code, '-', 2) AS numeric_code,
+            SPLIT_PART(product_code, '-', 3) AS market_code,
+            STRING_TO_ARRAY(product_code, '-') AS code_parts
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌──────────┬──────────────┬───────────────┬──────────────┬─────────────┬─────────────────────┐
 # │ order_id ┆ product_code ┆ category_code ┆ numeric_code ┆ market_code ┆ code_parts          │
@@ -490,16 +475,6 @@ print(out_sql.collect())
 # │ 1005     ┆ CB-005-EU    ┆ CB            ┆ 005          ┆ EU          ┆ ["CB", "005", "EU"] │
 # │ 1006     ┆ ST-006-US    ┆ ST            ┆ 006          ┆ US          ┆ ["ST", "006", "US"] │
 # └──────────┴──────────────┴───────────────┴──────────────┴─────────────┴─────────────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "product_code",
-    c("product_code").str.split("-").list.get(0).alias("category_code"),
-    c("product_code").str.split("-").list.get(1).alias("numeric_code"),
-    c("product_code").str.split("-").list.get(2).alias("market_code"),
-    c("product_code").str.split("-").alias("code_parts"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 8. Quick map
