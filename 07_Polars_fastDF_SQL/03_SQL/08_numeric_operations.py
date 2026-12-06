@@ -4,12 +4,33 @@ Main ideas:
 # Numeric functions cover rounding, absolute value, sign, integer division,
   modulo/remainder, powers, roots, logs, and constants like PI().
 
-# In native Polars, the equivalents usually live under: c("value").round(), .abs(), .sqrt(), .log(), ...
+1. Numeric rounding functions:
+    + ROUND(x)       -> round to 0 decimals
+    + ROUND(x, n)    -> round to n decimals
+    + CEIL(x)        -> ceiling
+    + FLOOR(x)       -> floor
+    + TRUNC(x)       -> truncate toward zero
+    + TRUNC(x, n)    -> truncate toward zero to n decimals
 
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize.
-+ SQL functions are not always named exactly the same as native Polars expression methods.
+2. Numeric sign, absolute value, modulo:
+    + ABS(x)
+    + SIGN(x)
+    + DIV(x, y)      -> integer quotient
+    + MOD(x, y)      -> remainder
+
+3. Powers, roots, logs, PI:
+    + SQRT(x)
+    + CBRT(x)
+    + POW(x, exponent) / POWER(x, exponent)
+    + EXP(x)
+    + LN(x)
+    + LOG(x, base)
+    + LOG2(x)
+    + LOG10(x)
+    + LOG1P(x)
+    + PI()
+
+4. Quick map
 '''
 
 import datetime as dt
@@ -35,7 +56,7 @@ We use one table that contains:
 + Date, Datetime, Time, and text date/time columns.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006],
         "customer": [" Alice ", "bob", "CHARLIE", "Diana", "evan", "FIONA"],
@@ -99,9 +120,7 @@ df_orders = pl.DataFrame(
     }
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (6, 17)
 # ┌──────────┬──────────┬────────┬──────────────┬──────────────┬───┬─────────────┬─────────────┬─────────────┬───────────┐
 # │ order_id ┆ customer ┆ region ┆ product      ┆ product_code ┆ … ┆ order_dt    ┆ date_text_i ┆ date_text_l ┆ time_text │
@@ -123,7 +142,7 @@ print(df_orders)
 # │          ┆          ┆        ┆              ┆              ┆   ┆ 20:15:45    ┆             ┆ 2024        ┆           │
 # └──────────┴──────────┴────────┴──────────────┴──────────────┴───┴─────────────┴─────────────┴─────────────┴───────────┘
 
-print(df_orders.schema)
+print(lf_orders.collect_schema())
 # Schema({'order_id': Int64, 'customer': String, 'region': String, 'product': String, 'product_code': String, 'comment': String, 'quantity': Int64, 'unit_price': Float64, 'discount_rate': Float64, 'profit_change': Float64, 'score': Float64, 'order_date': Date, 'order_time': Time, 'order_dt': Datetime(time_unit='us', time_zone=None), 'date_text_iso': String, 'date_text_long': String, 'time_text': String})
 
 # =========================================================================================
@@ -142,21 +161,24 @@ Note:
 + ROUND in Polars SQL rounds away from zero for .5 cases.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        unit_price,
-        ROUND(unit_price) AS price_round_0,
-        ROUND(unit_price, 2) AS price_round_2,
-        CEIL(unit_price) AS price_ceil,
-        FLOOR(unit_price) AS price_floor,
-        TRUNC(unit_price) AS price_trunc_0,
-        TRUNC(unit_price, 1) AS price_trunc_1
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            unit_price,
+            ROUND(unit_price) AS price_round_0,
+            ROUND(unit_price, 2) AS price_round_2,
+            CEIL(unit_price) AS price_ceil,
+            FLOOR(unit_price) AS price_floor,
+            TRUNC(unit_price) AS price_trunc_0,
+            TRUNC(unit_price, 1) AS price_trunc_1
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 8)
 # ┌──────────┬────────────┬───────────────┬───────────────┬────────────┬─────────────┬───────────────┬───────────────┐
 # │ order_id ┆ unit_price ┆ price_round_0 ┆ price_round_2 ┆ price_ceil ┆ price_floor ┆ price_trunc_0 ┆ price_trunc_1 │
@@ -171,18 +193,6 @@ print(out_sql.collect())
 # │ 1006     ┆ 200.7550   ┆ 201.0000      ┆ 200.7600      ┆ 201.0000   ┆ 200.0000    ┆ 200.0000      ┆ 200.7000      │
 # └──────────┴────────────┴───────────────┴───────────────┴────────────┴─────────────┴───────────────┴───────────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "unit_price",
-    c("unit_price").round(0).alias("price_round_0"),
-    c("unit_price").round(2).alias("price_round_2"),
-    c("unit_price").ceil().alias("price_ceil"),
-    c("unit_price").floor().alias("price_floor"),
-    #c("unit_price").trunc().alias("price_trunc_0"),
-    c("unit_price").round(1, mode="half_away_from_zero").alias("price_trunc_1"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 2. Numeric sign, absolute value, modulo
 # =========================================================================================
@@ -196,20 +206,23 @@ Useful SQL numeric functions:
 These are common for feature engineering and simple numeric classification.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        quantity,
-        profit_change,
-        ABS(profit_change) AS abs_profit_change,
-        SIGN(profit_change) AS profit_direction,
-        DIV(quantity, 2) AS quantity_div_2,
-        MOD(quantity, 2) AS quantity_mod_2
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            quantity,
+            profit_change,
+            ABS(profit_change) AS abs_profit_change,
+            SIGN(profit_change) AS profit_direction,
+            DIV(quantity, 2) AS quantity_div_2,
+            MOD(quantity, 2) AS quantity_mod_2
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 7)
 # ┌──────────┬──────────┬───────────────┬───────────────────┬──────────────────┬────────────────┬────────────────┐
 # │ order_id ┆ quantity ┆ profit_change ┆ abs_profit_change ┆ profit_direction ┆ quantity_div_2 ┆ quantity_mod_2 │
@@ -223,17 +236,6 @@ print(out_sql.collect())
 # │ 1005     ┆ 4        ┆ -2.2500       ┆ 2.2500            ┆ -1.0000          ┆ 2              ┆ 0              │
 # │ 1006     ┆ 2        ┆ 50.0000       ┆ 50.0000           ┆ 1.0000           ┆ 1              ┆ 0              │
 # └──────────┴──────────┴───────────────┴───────────────────┴──────────────────┴────────────────┴────────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "quantity",
-    "profit_change",
-    c("profit_change").abs().alias("abs_profit_change"),
-    c("profit_change").sign().alias("profit_direction"),
-    (c("quantity") // 2).alias("quantity_div_2"),
-    (c("quantity") % 2).alias("quantity_mod_2"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 3. Powers, roots, logs, PI
@@ -256,25 +258,28 @@ Keep the input domain in mind:
 + square roots need non-negative values.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        quantity,
-        score,
-        SQRT(score) AS sqrt_score,
-        CBRT(score) AS cbrt_score,
-        POW(quantity, 2) AS quantity_squared,
-        POWER(quantity, 3) AS quantity_cubed,
-        LN(score) AS ln_score,
-        LOG(score, 10) AS log10_score_via_log,
-        LOG10(score) AS log10_score,
-        LOG1P(quantity) AS log1p_quantity,
-        PI() AS pi_constant
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            quantity,
+            score,
+            SQRT(score) AS sqrt_score,
+            CBRT(score) AS cbrt_score,
+            POW(quantity, 2) AS quantity_squared,
+            POWER(quantity, 3) AS quantity_cubed,
+            LN(score) AS ln_score,
+            LOG(score, 10) AS log10_score_via_log,
+            LOG10(score) AS log10_score,
+            LOG1P(quantity) AS log1p_quantity,
+            PI() AS pi_constant
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 12)
 # ┌──────────┬──────────┬─────────┬────────────┬────────────┬───┬──────────────┬─────────────┬─────────────┬─────────────┐
 # │ order_id ┆ quantity ┆ score   ┆ sqrt_score ┆ cbrt_score ┆ … ┆ log10_score_ ┆ log10_score ┆ log1p_quant ┆ pi_constant │
@@ -289,22 +294,6 @@ print(out_sql.collect())
 # │ 1005     ┆ 4        ┆ 72.0000 ┆ 8.4853     ┆ 4.1602     ┆ … ┆ 1.8573       ┆ 1.8573      ┆ 1.6094      ┆ 3.1416      │
 # │ 1006     ┆ 2        ┆ 91.0000 ┆ 9.5394     ┆ 4.4979     ┆ … ┆ 1.9590       ┆ 1.9590      ┆ 1.0986      ┆ 3.1416      │
 # └──────────┴──────────┴─────────┴────────────┴────────────┴───┴──────────────┴─────────────┴─────────────┴─────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "quantity",
-    "score",
-    c("score").sqrt().alias("sqrt_score"),
-    c("score").cbrt().alias("cbrt_score"),
-    c("quantity").pow(2).alias("quantity_squared"),
-    c("quantity").pow(3).alias("quantity_cubed"),
-    c("score").log().alias("ln_score"),
-    c("score").log(10).alias("log10_score_via_log"),
-    c("score").log10().alias("log10_score"),
-    c("quantity").log1p().alias("log1p_quantity"),
-    pl.lit(3.141592653589793).alias("pi_constant"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 4. Quick map
