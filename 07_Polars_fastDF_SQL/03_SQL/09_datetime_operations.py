@@ -3,20 +3,28 @@ Main ideas:
 # Temporal functions cover extracting parts from Date/Datetime values and formatting
   Date/Datetime/Time values back to strings.
 
-# In native Polars, the equivalents usually live under: c("date").dt....
+1. Parse strings into dates/times:
+    + DATE(text)
+    + DATE(text, format)
+    + STRPTIME(text, format)
+    + TIMESTAMP(text)
+    + TIMESTAMP(text, format)
+    + DATE 'yyyy-mm-dd' typed literal
+    + TIMESTAMP 'yyyy-mm-dd hh:mm:ss' typed literal
 
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize.
-+ SQL functions are not always named exactly the same as native Polars expression methods.
-+ DATE_PART('dayofweek', ...) uses Sunday=0 to Saturday=6, while DATE_PART('isodow', ...)
-  uses Monday=1 to Sunday=7.
+2. Extract date/time parts:
+    + DATE_PART('part', temporal_column)
+    + EXTRACT(part FROM temporal_column)
+
+3. Format temporal values as strings:
+    + STRFTIME(temporal_column, format) formats Date/Datetime/Time values as strings.
+
+4. Quick map
 '''
 
 import datetime as dt
 
 import polars as pl
-from polars import col as c
 
 # Optional display settings for tutorial output.
 pl.Config.set_tbl_rows(20)
@@ -36,7 +44,7 @@ We use one table that contains:
 + Date, Datetime, Time, and text date/time columns.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006],
         "customer": [" Alice ", "bob", "CHARLIE", "Diana", "evan", "FIONA"],
@@ -100,9 +108,7 @@ df_orders = pl.DataFrame(
     }
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (6, 17)
 # ┌──────────┬──────────┬────────┬──────────────┬──────────────┬───┬─────────────┬─────────────┬─────────────┬───────────┐
 # │ order_id ┆ customer ┆ region ┆ product      ┆ product_code ┆ … ┆ order_dt    ┆ date_text_i ┆ date_text_l ┆ time_text │
@@ -124,7 +130,7 @@ print(df_orders)
 # │          ┆          ┆        ┆              ┆              ┆   ┆ 20:15:45    ┆             ┆ 2024        ┆           │
 # └──────────┴──────────┴────────┴──────────────┴──────────────┴───┴─────────────┴─────────────┴─────────────┴───────────┘
 
-print(df_orders.schema)
+print(lf_orders.collect_schema())
 # Schema({'order_id': Int64, 'customer': String, 'region': String, 'product': String, 'product_code': String, 'comment': String, 'quantity': Int64, 'unit_price': Float64, 'discount_rate': Float64, 'profit_change': Float64, 'score': Float64, 'order_date': Date, 'order_time': Time, 'order_dt': Datetime(time_unit='us', time_zone=None), 'date_text_iso': String, 'date_text_long': String, 'time_text': String})
 
 # =========================================================================================
@@ -146,22 +152,25 @@ Notes:
 + The format strings follow chrono/strftime-style patterns.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        date_text_iso,
-        date_text_long,
-        time_text,
-        DATE(date_text_iso) AS parsed_iso_date,
-        DATE(date_text_long, '%d %B %Y') AS parsed_long_date,
-        STRPTIME(date_text_iso || ' ' || time_text, '%Y-%m-%d %H.%M.%S') AS parsed_datetime,
-        DATE '2024-01-01' AS typed_date_literal,
-        TIMESTAMP '2024-01-01 12:30:45' AS typed_timestamp_literal
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            date_text_iso,
+            date_text_long,
+            time_text,
+            DATE(date_text_iso) AS parsed_iso_date,
+            DATE(date_text_long, '%d %B %Y') AS parsed_long_date,
+            STRPTIME(date_text_iso || ' ' || time_text, '%Y-%m-%d %H.%M.%S') AS parsed_datetime,
+            DATE '2024-01-01' AS typed_date_literal,
+            TIMESTAMP '2024-01-01 12:30:45' AS typed_timestamp_literal
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 9)
 # ┌──────────┬─────────────┬─────────────┬───────────┬─────────────┬─────────────┬─────────────┬────────────┬────────────┐
 # │ order_id ┆ date_text_i ┆ date_text_l ┆ time_text ┆ parsed_iso_ ┆ parsed_long ┆ parsed_date ┆ typed_date ┆ typed_time │
@@ -184,19 +193,13 @@ print(out_sql.collect())
 # │ 1006     ┆ 2024-03-15  ┆ 15 March    ┆ 20.15.45  ┆ 2024-03-15  ┆ 2024-03-15  ┆ 2024-03-15  ┆ 2024-01-01 ┆ 2024-01-01 │
 # │          ┆             ┆ 2024        ┆           ┆             ┆             ┆ 20:15:45    ┆            ┆ 12:30:45   │
 # └──────────┴─────────────┴─────────────┴───────────┴─────────────┴─────────────┴─────────────┴────────────┴────────────┘
+'''
+STRPTIME(date_text_iso || ' ' || time_text, '%Y-%m-%d %H.%M.%S') AS parsed_datetime,
 
-out_native = lf_orders.select(
-    "order_id",
-    "date_text_iso",
-    "date_text_long",
-    "time_text",
-    c("date_text_iso").str.to_date().alias("parsed_iso_date"),
-    c("date_text_long").str.strptime(pl.Date, "%d %B %Y").alias("parsed_long_date"),
-    pl.concat_str(c("date_text_iso"), pl.lit(" "), c("time_text")).str.strptime(pl.Datetime, "%Y-%m-%d %H.%M.%S").alias("parsed_datetime"),
-    pl.lit(dt.date(2024, 1, 1)).alias("typed_date_literal"),
-    pl.lit(dt.datetime(2024, 1, 1, 12, 30, 45)).alias("typed_timestamp_literal"),
-)
-print(out_native.collect())
+This means:
+    date_text_iso || ' ' || time_text -> concat date_text_iso and time_text into one date-time column, the separator is ' '
+    STRPTIME(..., '%Y-%m-%d %H.%M.%S') -> parse the concatenated date-time column into given format
+'''
 
 # =========================================================================================
 # 2. Extract date/time parts
@@ -216,24 +219,27 @@ Common parts:
 + epoch                           -> seconds since Unix epoch
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        order_date,
-        order_dt,
-        DATE_PART('year', order_dt) AS year_part,
-        DATE_PART('month', order_dt) AS month_part,
-        DATE_PART('day', order_dt) AS day_part,
-        DATE_PART('hour', order_dt) AS hour_part,
-        DATE_PART('minute', order_dt) AS minute_part,
-        DATE_PART('isodow', order_dt) AS iso_weekday,
-        EXTRACT(quarter FROM order_date) AS quarter_part,
-        EXTRACT(week FROM order_date) AS iso_week
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            order_date,
+            order_dt,
+            DATE_PART('year', order_dt) AS year_part,
+            DATE_PART('month', order_dt) AS month_part,
+            DATE_PART('day', order_dt) AS day_part,
+            DATE_PART('hour', order_dt) AS hour_part,
+            DATE_PART('minute', order_dt) AS minute_part,
+            DATE_PART('isodow', order_dt) AS iso_weekday,
+            EXTRACT(quarter FROM order_date) AS quarter_part,
+            EXTRACT(week FROM order_date) AS iso_week
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 11)
 # ┌──────────┬────────────┬─────────────┬───────────┬────────────┬───┬─────────────┬─────────────┬────────────┬──────────┐
 # │ order_id ┆ order_date ┆ order_dt    ┆ year_part ┆ month_part ┆ … ┆ minute_part ┆ iso_weekday ┆ quarter_pa ┆ iso_week │
@@ -255,21 +261,6 @@ print(out_sql.collect())
 # │          ┆            ┆ 20:15:45    ┆           ┆            ┆   ┆             ┆             ┆            ┆          │
 # └──────────┴────────────┴─────────────┴───────────┴────────────┴───┴─────────────┴─────────────┴────────────┴──────────┘
 
-out_native = lf_orders.select(
-    "order_id",
-    "order_date",
-    "order_dt",
-    c("order_dt").dt.year().alias("year_part"),
-    c("order_dt").dt.month().alias("month_part"),
-    c("order_dt").dt.day().alias("day_part"),
-    c("order_dt").dt.hour().alias("hour_part"),
-    c("order_dt").dt.minute().alias("minute_part"),
-    c("order_dt").dt.weekday().alias("iso_weekday"),
-    c("order_date").dt.quarter().alias("quarter_part"),
-    c("order_date").dt.week().alias("iso_week"),
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. Format temporal values as strings
 # =========================================================================================
@@ -280,21 +271,24 @@ Native Polars equivalent:
     c("order_dt").dt.strftime(format)
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        order_date,
-        order_time,
-        order_dt,
-        STRFTIME(order_date, '%Y-%m') AS year_month,
-        STRFTIME(order_date, '%B %d, %Y') AS pretty_date,
-        STRFTIME(order_time, '%H:%M:%S') AS pretty_time,
-        STRFTIME(order_dt, '%Y-%m-%d %H:%M') AS pretty_datetime
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id,
+            order_date,
+            order_time,
+            order_dt,
+            STRFTIME(order_date, '%Y-%m') AS year_month,
+            STRFTIME(order_date, '%B %d, %Y') AS pretty_date,
+            STRFTIME(order_time, '%H:%M:%S') AS pretty_time,
+            STRFTIME(order_dt, '%Y-%m-%d %H:%M') AS pretty_datetime
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 8)
 # ┌──────────┬────────────┬────────────┬──────────────────┬────────────┬─────────────────┬─────────────┬─────────────────┐
 # │ order_id ┆ order_date ┆ order_time ┆ order_dt         ┆ year_month ┆ pretty_date     ┆ pretty_time ┆ pretty_datetime │
@@ -314,18 +308,6 @@ print(out_sql.collect())
 # │ 1006     ┆ 2024-03-15 ┆ 20:15:45   ┆ 2024-03-15       ┆ 2024-03    ┆ March 15, 2024  ┆ 20:15:45    ┆ 2024-03-15      │
 # │          ┆            ┆            ┆ 20:15:45         ┆            ┆                 ┆             ┆ 20:15           │
 # └──────────┴────────────┴────────────┴──────────────────┴────────────┴─────────────────┴─────────────┴─────────────────┘
-
-out_native = lf_orders.select(
-    "order_id",
-    "order_date",
-    "order_time",
-    "order_dt",
-    c("order_date").dt.strftime("%Y-%m").alias("year_month"),
-    c("order_date").dt.strftime("%B %d, %Y").alias("pretty_date"),
-    c("order_time").dt.strftime("%H:%M:%S").alias("pretty_time"),
-    c("order_dt").dt.strftime("%Y-%m-%d %H:%M").alias("pretty_datetime"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 4. Quick map

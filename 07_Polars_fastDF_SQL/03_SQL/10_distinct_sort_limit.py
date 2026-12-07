@@ -1,30 +1,27 @@
 '''
 Polars SQL DISTINCT, ORDER BY, ORDER BY ALL, LIMIT, OFFSET, and FETCH.
 
-Main ideas:
-1. SELECT DISTINCT removes duplicate rows from the selected output.
-2. DISTINCT ON (...) keeps one row for each unique key or key combination.
-3. ORDER BY sorts query results by one or more columns or expressions.
-4. ORDER BY ALL sorts by every selected output column.
-5. LIMIT keeps the first n rows of the current query result.
-6. OFFSET skips rows before returning results.
-7. FETCH FIRST / FETCH NEXT is the ANSI-style alternative to LIMIT.
-
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize it.
-+ For deterministic top-n examples, combine ORDER BY with LIMIT or FETCH.
-+ DISTINCT applies after SELECT expressions are computed.
-+ DISTINCT ON (...) currently supports column names, not arbitrary expressions.
-+ FETCH supports row limits, but WITH TIES and PERCENT are not currently supported.
-+ Polars has no pandas-style row index. Row order should be made explicit with ORDER BY
-  when the order matters.
+1. SELECT DISTINCT *: returns unique full rows from the selected result.
+2. DISTINCT selected columns only
+3. DISTINCT with expressions
+4. DISTINCT ON: like `keep=first`
+5. DISTINCT ON multiple columns
+6. ORDER BY one column
+7. ORDER BY multiple columns
+8. ORDER BY NULLS FIRST / NULLS LAST
+9. ORDER BY expression
+10. ORDER BY ALL
+11. LIMIT
+12. OFFSET and pagination
+13. FETCH FIRST / NEXT
+14. Top-n per group preview
+15. SQLContext table example
+16. Quick mapping
 '''
 
 import datetime as dt
 
 import polars as pl
-from polars import col as c
 
 # Optional display settings for tutorial output.
 pl.Config.set_tbl_rows(20)
@@ -43,14 +40,14 @@ We use:
 + lf_sales for realistic sorting, limiting, and top-n examples.
 '''
 
-df_dupes = pl.DataFrame(
+lf_dupes = pl.LazyFrame(
     {
         "category": ["A", "A", "A", "B", "B", "B", "C"],
         "label": ["x", "x", "y", "p", "p", "q", "z"],
         "value": [10, 10, 20, 30, 30, 40, 50],
     }
 )
-print(df_dupes)
+print(lf_dupes.collect())
 # shape: (7, 3)
 # ┌──────────┬───────┬───────┐
 # │ category ┆ label ┆ value │
@@ -66,7 +63,7 @@ print(df_dupes)
 # │ C        ┆ z     ┆ 50    │
 # └──────────┴───────┴───────┘
 
-df_sales = pl.DataFrame(
+lf_sales = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012],
         "customer": ["Alice", "Bob", "Alice", "Diana", "Bob", "Evan", "Alice", "Diana", "Fiona", "Bob", "Evan", "Alice"],
@@ -95,7 +92,7 @@ df_sales = pl.DataFrame(
         ],
     }
 )
-print(df_sales)
+print(lf_sales.collect())
 # shape: (12, 12)
 # ┌──────────┬──────────┬────────┬──────────┬──────────┬───┬───────────┬──────────┬────────────┬────────────┐
 # │ order_id ┆ customer ┆ region ┆ product  ┆ quantity ┆ … ┆ status    ┆ priority ┆ promo_code ┆ order_date │
@@ -116,10 +113,8 @@ print(df_sales)
 # │ 1012     ┆ Alice    ┆ East   ┆ Keyboard ┆ 1        ┆ … ┆ paid      ┆ true     ┆ CLEARANCE  ┆ 2024-05-15 │
 # └──────────┴──────────┴────────┴──────────┴──────────┴───┴───────────┴──────────┴────────────┴────────────┘
 
-lf_sales = df_sales.lazy()
-
 # =========================================================================================
-# 1. SELECT DISTINCT *
+# 1. SELECT DISTINCT *: returns unique full rows from the selected result.
 # =========================================================================================
 '''
 SELECT DISTINCT * returns unique full rows from the selected result.
@@ -131,14 +126,17 @@ Remember:
     DISTINCT applies to the output of SELECT, not necessarily to the original table.
 '''
 
-out_sql = df_dupes.lazy().sql(
-    """
-    SELECT DISTINCT *
-    FROM self
-    ORDER BY ALL
-    """
+print(
+    lf_dupes
+    .sql(
+        '''
+        SELECT DISTINCT *
+        FROM self
+        ORDER BY ALL
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 3)
 # ┌──────────┬───────┬───────┐
 # │ category ┆ label ┆ value │
@@ -152,14 +150,6 @@ print(out_sql.collect())
 # │ C        ┆ z     ┆ 50    │
 # └──────────┴───────┴───────┘
 
-out_native = (
-    df_dupes
-    .lazy()
-    .unique()
-    .sort(df_dupes.columns)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 2. DISTINCT selected columns only
 # =========================================================================================
@@ -170,16 +160,17 @@ Here, two rows with the same category and label are collapsed, even if other col
 not selected from a larger table would have been different.
 '''
 
-out_sql = df_dupes.lazy().sql(
-    """
-    SELECT DISTINCT
-        category,
-        label
-    FROM self
-    ORDER BY category, label
-    """
+print(
+    lf_dupes
+    .sql(
+        '''
+        SELECT DISTINCT category, label
+        FROM self
+        ORDER BY category, label
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 2)
 # ┌──────────┬───────┐
 # │ category ┆ label │
@@ -193,15 +184,6 @@ print(out_sql.collect())
 # │ C        ┆ z     │
 # └──────────┴───────┘
 
-out_native = (
-    df_dupes
-    .lazy()
-    .select("category", "label")
-    .unique()
-    .sort("category", "label")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. DISTINCT with expressions
 # =========================================================================================
@@ -211,19 +193,22 @@ DISTINCT can also work on computed outputs.
 This example creates a revenue band first, then returns the unique bands.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT DISTINCT
-        CASE
-            WHEN quantity * unit_price >= 400 THEN 'high'
-            WHEN quantity * unit_price >= 150 THEN 'medium'
-            ELSE 'low'
-        END AS revenue_band
-    FROM self
-    ORDER BY revenue_band
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT DISTINCT
+            CASE
+                WHEN quantity * unit_price >= 400 THEN 'high'
+                WHEN quantity * unit_price >= 150 THEN 'medium'
+                ELSE 'low'
+            END AS revenue_band
+        FROM self
+        ORDER BY revenue_band
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 1)
 # ┌──────────────┐
 # │ revenue_band │
@@ -235,21 +220,8 @@ print(out_sql.collect())
 # │ medium       │
 # └──────────────┘
 
-out_native = (
-    lf_sales
-    .select(
-        pl.when(c("quantity") * c("unit_price") >= 400).then(pl.lit("high"))
-        .when(c("quantity") * c("unit_price") >= 150).then(pl.lit("medium"))
-        .otherwise(pl.lit("low"))
-        .alias("revenue_band")
-    )
-    .unique()
-    .sort("revenue_band")
-)
-print(out_native.collect())
-
 # =========================================================================================
-# 4. DISTINCT ON
+# 4. DISTINCT ON: like `keep=first`
 # =========================================================================================
 '''
 DISTINCT ON (key_column) keeps the first row for each unique key.
@@ -262,24 +234,34 @@ The important pattern is:
 This means:
     For each customer, keep the first row after sorting by customer and revenue.
 
+For example:
+    Alice -> keep this (first appearance)
+    Alice
+    Alice
+    Brandon -> keep this (first appearance)
+    Brandon
+
 Polars SQL note:
     DISTINCT ON currently supports column names, not arbitrary expressions.
     If you want to rank by an expression, put the expression in SELECT/ORDER BY,
     but keep the DISTINCT ON key itself as a column name.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT DISTINCT ON (customer)
-        customer,
-        order_id,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY customer, gross_revenue DESC
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT DISTINCT ON (customer)
+            customer,
+            order_id,
+            product,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY customer, gross_revenue DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 4)
 # ┌──────────┬──────────┬─────────┬───────────────┐
 # │ customer ┆ order_id ┆ product ┆ gross_revenue │
@@ -293,15 +275,6 @@ print(out_sql.collect())
 # │ Fiona    ┆ 1009     ┆ Desk    ┆ 800.000       │
 # └──────────┴──────────┴─────────┴───────────────┘
 
-out_native = (
-    lf_sales
-    .with_columns((c("quantity") * c("unit_price")).alias("gross_revenue"))
-    .sort(["customer", "gross_revenue"], descending=[False, True])
-    .unique(subset=["customer"], keep="first", maintain_order=True)
-    .select("customer", "order_id", "product", "gross_revenue")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 5. DISTINCT ON multiple columns
 # =========================================================================================
@@ -309,20 +282,30 @@ print(out_native.collect())
 DISTINCT ON can use more than one key column.
 
 Here we keep the largest gross revenue row for each customer/product pair.
+
+For example:
+    Alice 2000 -> keep this (first appearance)
+    Alice 2000
+    Alice 2000
+    Alice 3000 -> keep this (first appearance)
+    Alice 3000
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT DISTINCT ON (customer, product)
-        customer,
-        product,
-        order_id,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY customer, product, gross_revenue DESC
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT DISTINCT ON (customer, product)
+            customer,
+            product,
+            order_id,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY customer, product, gross_revenue DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (10, 4)
 # ┌──────────┬──────────┬──────────┬───────────────┐
 # │ customer ┆ product  ┆ order_id ┆ gross_revenue │
@@ -341,15 +324,6 @@ print(out_sql.collect())
 # │ Fiona    ┆ Desk     ┆ 1009     ┆ 800.000       │
 # └──────────┴──────────┴──────────┴───────────────┘
 
-out_native = (
-    lf_sales
-    .with_columns((c("quantity") * c("unit_price")).alias("gross_revenue"))
-    .sort(["customer", "product", "gross_revenue"], descending=[False, False, True])
-    .unique(subset=["customer", "product"], keep="first", maintain_order=True)
-    .select("customer", "product", "order_id", "gross_revenue")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 6. ORDER BY one column
 # =========================================================================================
@@ -363,18 +337,21 @@ Native Polars equivalent:
     .sort("gross_revenue", descending=True)
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY gross_revenue DESC
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            order_id,
+            customer,
+            product,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY gross_revenue DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (12, 4)
 # ┌──────────┬──────────┬──────────┬───────────────┐
 # │ order_id ┆ customer ┆ product  ┆ gross_revenue │
@@ -395,18 +372,6 @@ print(out_sql.collect())
 # │ 1002     ┆ Bob      ┆ Mouse    ┆ 35.000        │
 # └──────────┴──────────┴──────────┴───────────────┘
 
-out_native = (
-    lf_sales
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        (c("quantity") * c("unit_price")).alias("gross_revenue"),
-    )
-    .sort("gross_revenue", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 7. ORDER BY multiple columns
 # =========================================================================================
@@ -419,19 +384,17 @@ This example sorts by:
 3. order_id ascending as a stable tie-breaker
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        customer,
-        order_date,
-        order_id,
-        product,
-        status
-    FROM self
-    ORDER BY customer ASC, order_date DESC, order_id ASC
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT customer, order_date, order_id, product, status
+        FROM self
+        ORDER BY customer ASC, order_date DESC, order_id ASC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (12, 5)
 # ┌──────────┬────────────┬──────────┬──────────┬───────────┐
 # │ customer ┆ order_date ┆ order_id ┆ product  ┆ status    │
@@ -452,16 +415,6 @@ print(out_sql.collect())
 # │ Fiona    ┆ 2024-04-10 ┆ 1009     ┆ Desk     ┆ paid      │
 # └──────────┴────────────┴──────────┴──────────┴───────────┘
 
-out_native = (
-    lf_sales
-    .select("customer", "order_date", "order_id", "product", "status")
-    .sort(
-        ["customer", "order_date", "order_id"],
-        descending=[False, True, False],
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 8. ORDER BY NULLS FIRST / NULLS LAST
 # =========================================================================================
@@ -479,17 +432,17 @@ For descending plus null placement, pass descending=... and nulls_last=...
 according to the intended result.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        promo_code
-    FROM self
-    ORDER BY promo_code ASC NULLS LAST, order_id
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT order_id, customer, promo_code
+        FROM self
+        ORDER BY promo_code ASC NULLS LAST, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (12, 3)
 # ┌──────────┬──────────┬────────────┐
 # │ order_id ┆ customer ┆ promo_code │
@@ -510,13 +463,6 @@ print(out_sql.collect())
 # │ 1010     ┆ Bob      ┆ null       │
 # └──────────┴──────────┴────────────┘
 
-out_native = (
-    lf_sales
-    .select("order_id", "customer", "promo_code")
-    .sort(["promo_code", "order_id"], nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 9. ORDER BY expression
 # =========================================================================================
@@ -527,22 +473,20 @@ It can sort by a computed expression.
 For readability, it is often nicer to create an alias in SELECT and order by the alias.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        quantity,
-        unit_price,
-        discount_rate,
-        quantity * unit_price * (1 - discount_rate) AS net_revenue
-    FROM self
-    ORDER BY net_revenue DESC
-    LIMIT 5
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            order_id, customer, product, quantity, unit_price, discount_rate,
+            (quantity * unit_price * (1 - discount_rate)) AS net_revenue
+        FROM self
+        ORDER BY net_revenue DESC
+        LIMIT 5
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 7)
 # ┌──────────┬──────────┬──────────┬──────────┬────────────┬───────────────┬─────────────┐
 # │ order_id ┆ customer ┆ product  ┆ quantity ┆ unit_price ┆ discount_rate ┆ net_revenue │
@@ -555,22 +499,6 @@ print(out_sql.collect())
 # │ 1004     ┆ Diana    ┆ Keyboard ┆ 3        ┆ 120.000    ┆ 0.050         ┆ 342.000     │
 # │ 1001     ┆ Alice    ┆ Keyboard ┆ 2        ┆ 120.000    ┆ 0.100         ┆ 216.000     │
 # └──────────┴──────────┴──────────┴──────────┴────────────┴───────────────┴─────────────┘
-
-out_native = (
-    lf_sales
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        "quantity",
-        "unit_price",
-        "discount_rate",
-        (c("quantity") * c("unit_price") * (1 - c("discount_rate"))).alias("net_revenue"),
-    )
-    .sort("net_revenue", descending=True)
-    .limit(5)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 10. ORDER BY ALL
@@ -585,17 +513,20 @@ Native Polars equivalent:
     .sort(result_column_names)
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT DISTINCT
-        region,
-        customer,
-        product
-    FROM self
-    ORDER BY ALL
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT DISTINCT
+            region,
+            customer,
+            product
+        FROM self
+        ORDER BY ALL
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (10, 3)
 # ┌────────┬──────────┬──────────┐
 # │ region ┆ customer ┆ product  │
@@ -614,28 +545,23 @@ print(out_sql.collect())
 # │ West   ┆ Bob      ┆ Mouse    │
 # └────────┴──────────┴──────────┘
 
-out_native = (
-    lf_sales
-    .select("region", "customer", "product")
-    .unique()
-    .sort(["region", "customer", "product"])
-)
-print(out_native.collect())
-
 ##-------------------##
 ## ORDER BY ALL DESC ##
 ##-------------------##
 
-out_sql = lf_sales.sql(
-    """
-    SELECT DISTINCT
-        region,
-        customer
-    FROM self
-    ORDER BY ALL DESC
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT DISTINCT
+            region,
+            customer
+        FROM self
+        ORDER BY ALL DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 2)
 # ┌────────┬──────────┐
 # │ region ┆ customer │
@@ -649,14 +575,6 @@ print(out_sql.collect())
 # │ East   ┆ Alice    │
 # └────────┴──────────┘
 
-out_native = (
-    lf_sales
-    .select("region", "customer")
-    .unique()
-    .sort(["region", "customer"], descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 11. LIMIT
 # =========================================================================================
@@ -668,19 +586,20 @@ Important:
     "top n rows" by any meaningful ranking. Use ORDER BY + LIMIT for top-n queries.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY gross_revenue DESC
-    LIMIT 3
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            order_id, customer, product,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY gross_revenue DESC
+        LIMIT 3
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 4)
 # ┌──────────┬──────────┬─────────┬───────────────┐
 # │ order_id ┆ customer ┆ product ┆ gross_revenue │
@@ -691,19 +610,6 @@ print(out_sql.collect())
 # │ 1006     ┆ Evan     ┆ Monitor ┆ 500.000       │
 # │ 1008     ┆ Diana    ┆ Desk    ┆ 400.000       │
 # └──────────┴──────────┴─────────┴───────────────┘
-
-out_native = (
-    lf_sales
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        (c("quantity") * c("unit_price")).alias("gross_revenue"),
-    )
-    .sort("gross_revenue", descending=True)
-    .limit(3)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 12. OFFSET and pagination
@@ -721,18 +627,18 @@ Page 2:
     ORDER BY order_id LIMIT 5 OFFSET 5
 '''
 
-page_1_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product
-    FROM self
-    ORDER BY order_id
-    LIMIT 5 OFFSET 0
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT order_id, customer, product
+        FROM self
+        ORDER BY order_id
+        LIMIT 5 OFFSET 0
+        '''
+    )
+    .collect()
 )
-print(page_1_sql.collect())
 # shape: (5, 3)
 # ┌──────────┬──────────┬──────────┐
 # │ order_id ┆ customer ┆ product  │
@@ -746,18 +652,18 @@ print(page_1_sql.collect())
 # │ 1005     ┆ Bob      ┆ Mouse    │
 # └──────────┴──────────┴──────────┘
 
-page_2_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product
-    FROM self
-    ORDER BY order_id
-    LIMIT 5 OFFSET 5
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT order_id, customer, product
+        FROM self
+        ORDER BY order_id
+        LIMIT 5 OFFSET 5
+        '''
+    )
+    .collect()
 )
-print(page_2_sql.collect())
 # shape: (5, 3)
 # ┌──────────┬──────────┬──────────┐
 # │ order_id ┆ customer ┆ product  │
@@ -770,14 +676,6 @@ print(page_2_sql.collect())
 # │ 1009     ┆ Fiona    ┆ Desk     │
 # │ 1010     ┆ Bob      ┆ Keyboard │
 # └──────────┴──────────┴──────────┘
-
-page_2_native = (
-    lf_sales
-    .select("order_id", "customer", "product")
-    .sort("order_id")
-    .slice(offset=5, length=5)
-)
-print(page_2_native.collect())
 
 # =========================================================================================
 # 13. FETCH FIRST / NEXT
@@ -793,19 +691,20 @@ FETCH can be combined with OFFSET.
 Polars SQL currently does not support FETCH WITH TIES or FETCH PERCENT.
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY gross_revenue DESC
-    FETCH FIRST 4 ROWS ONLY
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            order_id, customer, product,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY gross_revenue DESC
+        FETCH FIRST 4 ROWS ONLY
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 4)
 # ┌──────────┬──────────┬──────────┬───────────────┐
 # │ order_id ┆ customer ┆ product  ┆ gross_revenue │
@@ -818,36 +717,24 @@ print(out_sql.collect())
 # │ 1004     ┆ Diana    ┆ Keyboard ┆ 360.000       │
 # └──────────┴──────────┴──────────┴───────────────┘
 
-out_native = (
-    lf_sales
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        (c("quantity") * c("unit_price")).alias("gross_revenue"),
-    )
-    .sort("gross_revenue", descending=True)
-    .limit(4)
-)
-print(out_native.collect())
-
 ##---------------------##
 ## OFFSET + FETCH NEXT ##
 ##---------------------##
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM self
-    ORDER BY gross_revenue DESC
-    OFFSET 2 FETCH NEXT 4 ROWS ONLY
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            order_id, customer, product,
+            quantity * unit_price AS gross_revenue
+        FROM self
+        ORDER BY gross_revenue DESC
+        OFFSET 2 FETCH NEXT 4 ROWS ONLY
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 4)
 # ┌──────────┬──────────┬──────────┬───────────────┐
 # │ order_id ┆ customer ┆ product  ┆ gross_revenue │
@@ -859,19 +746,6 @@ print(out_sql.collect())
 # │ 1003     ┆ Alice    ┆ Monitor  ┆ 250.000       │
 # │ 1001     ┆ Alice    ┆ Keyboard ┆ 240.000       │
 # └──────────┴──────────┴──────────┴───────────────┘
-
-out_native = (
-    lf_sales
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        (c("quantity") * c("unit_price")).alias("gross_revenue"),
-    )
-    .sort("gross_revenue", descending=True)
-    .slice(offset=2, length=4)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 14. Top-n per group preview
@@ -889,23 +763,26 @@ Small preview:
 The native Polars equivalent often uses .over(...), ranking, or group_by().head(...).
 '''
 
-out_sql = lf_sales.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        product,
-        quantity * unit_price AS gross_revenue,
-        ROW_NUMBER() OVER (
-            PARTITION BY customer
-            ORDER BY quantity * unit_price DESC
-        ) AS revenue_rank_for_customer
-    FROM self
-    QUALIFY revenue_rank_for_customer <= 2
-    ORDER BY customer, revenue_rank_for_customer
-    """
+print(
+    lf_sales
+    .sql(
+        '''
+        SELECT
+            customer,
+            order_id,
+            product,
+            quantity * unit_price AS gross_revenue,
+            ROW_NUMBER() OVER (
+                PARTITION BY customer
+                ORDER BY quantity * unit_price DESC
+            ) AS revenue_rank_for_customer
+        FROM self
+        QUALIFY revenue_rank_for_customer <= 2
+        ORDER BY customer, revenue_rank_for_customer
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (9, 5)
 # ┌──────────┬──────────┬──────────┬───────────────┬───────────────────────────┐
 # │ customer ┆ order_id ┆ product  ┆ gross_revenue ┆ revenue_rank_for_customer │
@@ -924,20 +801,20 @@ print(out_sql.collect())
 # └──────────┴──────────┴──────────┴───────────────┴───────────────────────────┘
 
 # Native equivalent preview. A more complete explanation belongs in the window/ranking file.
-out_native = (
-    lf_sales
-    .with_columns((c("quantity") * c("unit_price")).alias("gross_revenue"))
-    .with_columns(
-        c("gross_revenue")
-        .rank(method="ordinal", descending=True)
-        .over("customer")
-        .alias("revenue_rank_for_customer")
-    )
-    .filter(c("revenue_rank_for_customer") <= 2)
-    .select("customer", "order_id", "product", "gross_revenue", "revenue_rank_for_customer")
-    .sort("customer", "revenue_rank_for_customer")
-)
-print(out_native.collect())
+# out_native = (
+#     lf_sales
+#     .with_columns((c("quantity") * c("unit_price")).alias("gross_revenue"))
+#     .with_columns(
+#         c("gross_revenue")
+#         .rank(method="ordinal", descending=True)
+#         .over("customer")
+#         .alias("revenue_rank_for_customer")
+#     )
+#     .filter(c("revenue_rank_for_customer") <= 2)
+#     .select("customer", "order_id", "product", "gross_revenue", "revenue_rank_for_customer")
+#     .sort("customer", "revenue_rank_for_customer")
+# )
+# print(out_native.collect())
 
 # =========================================================================================
 # 15. SQLContext table example
@@ -948,19 +825,21 @@ With SQLContext, use the registered table name in FROM.
 '''
 
 ctx = pl.SQLContext(sales=lf_sales)
-
-out_ctx = ctx.execute(
-    """
-    SELECT DISTINCT ON (customer)
-        customer,
-        order_id,
-        product,
-        quantity * unit_price AS gross_revenue
-    FROM sales
-    ORDER BY customer, gross_revenue DESC
-    """
+print(
+    ctx
+    .execute(
+        """
+        SELECT DISTINCT ON (customer)
+            customer,
+            order_id,
+            product,
+            quantity * unit_price AS gross_revenue
+        FROM sales
+        ORDER BY customer, gross_revenue DESC
+        """
+    )
+    .collect()
 )
-print(out_ctx.collect())
 # shape: (5, 4)
 # ┌──────────┬──────────┬─────────┬───────────────┐
 # │ customer ┆ order_id ┆ product ┆ gross_revenue │
