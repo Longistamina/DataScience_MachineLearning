@@ -2,36 +2,21 @@
 '''
 Polars SQL joins.
 
-Main ideas:
-1. SQL joins combine rows from two or more tables.
-2. In Polars SQL, joins are usually written through SQLContext because more than
-   one table must be registered.
-3. The most common join is an equi join: rows match when key columns are equal.
-4. Polars SQL supports common SQL join syntax:
-      INNER JOIN
-      LEFT JOIN / LEFT OUTER JOIN
-      RIGHT JOIN / RIGHT OUTER JOIN
-      FULL JOIN / FULL OUTER JOIN
-      CROSS JOIN
-      LEFT SEMI JOIN
-      LEFT ANTI JOIN
-      USING (...)
-      NATURAL JOIN
-      non-equi ON conditions such as <, <=, >, >=, and !=
-5. The native Polars equivalent is usually LazyFrame.join(...), and for non-equi
-   joins it is LazyFrame.join_where(...).
-
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers only one frame as self. For multi-table joins,
-  SQLContext is usually clearer.
-+ SQL join output order is not a safe thing to rely on unless you add ORDER BY.
-+ If both tables contain columns with the same name, qualify them with table
-  aliases in SQL, and give output aliases with AS.
-+ FULL JOIN often needs COALESCE(left_key, right_key) if you want one combined key.
-+ SEMI JOIN and ANTI JOIN return rows from one side depending on match existence;
-  they do not attach columns from the other side.
-+ NATURAL JOIN is concise but fragile because it automatically joins on all shared
-  column names. Use explicit ON or USING for teaching and production code.
+1. Register tables for SQL joins
+2. INNER JOIN with ON
+3. LEFT JOIN / LEFT OUTER JOIN
+4. RIGHT JOIN / RIGHT OUTER JOIN
+5. FULL JOIN / FULL OUTER JOIN
+6. USING when key names match
+7. Join on different key column names
+8. CROSS JOIN
+9. SEMI JOIN
+10. ANTI JOIN
+11. Self join
+12. Join plus aggregation: projects per employee
+13. Duplicate column names and qualification
+14. NATURAL JOIN
+16. Join quick map
 '''
 
 import polars as pl
@@ -64,7 +49,7 @@ The data intentionally includes unmatched keys and nulls:
 + project 107 has null employee_id
 '''
 
-df_employees = pl.DataFrame(
+lf_employees = pl.DataFrame(
     {
         "employee_id": [1, 2, 3, 4, 5, 6, 7, 8],
         "employee_name": ["Alice", "Bob", "Charlie", "Diana", "Evan", "Frank", "Grace", "Hana"],
@@ -79,7 +64,7 @@ df_employees = pl.DataFrame(
     }
 )
 
-df_departments = pl.DataFrame(
+lf_departments = pl.DataFrame(
     {
         "dept_id": [10, 20, 30, 40, 50],
         "dept_name": ["Engineering", "Sales", "Marketing", "Human Resources", "Finance"],
@@ -88,7 +73,7 @@ df_departments = pl.DataFrame(
     }
 )
 
-df_projects = pl.DataFrame(
+lf_projects = pl.DataFrame(
     {
         "project_id": [101, 102, 103, 104, 105, 106, 107],
         "project_name": [
@@ -99,7 +84,7 @@ df_projects = pl.DataFrame(
     }
 )
 
-df_salary_bands = pl.DataFrame(
+lf_salary_bands = pl.DataFrame(
     {
         "band": ["low", "mid", "high", "executive"],
         "min_salary": [0, 80_000, 120_000, 180_000],
@@ -107,7 +92,7 @@ df_salary_bands = pl.DataFrame(
     }
 )
 
-df_offices = pl.DataFrame(
+lf_offices = pl.DataFrame(
     {
         "code": ["NYC", "SFO", "LON", "BER"],
         "office_city": ["New York", "San Francisco", "London", "Berlin"],
@@ -115,13 +100,7 @@ df_offices = pl.DataFrame(
     }
 )
 
-lf_employees = df_employees.lazy()
-lf_departments = df_departments.lazy()
-lf_projects = df_projects.lazy()
-lf_salary_bands = df_salary_bands.lazy()
-lf_offices = df_offices.lazy()
-
-print(df_employees)
+print(lf_employees.collect())
 # shape: (8, 7)
 # ┌─────────────┬───────────────┬─────────┬───────────────┬────────┬────────────┬─────────────┐
 # │ employee_id ┆ employee_name ┆ dept_id ┆ role          ┆ salary ┆ manager_id ┆ office_code │
@@ -138,7 +117,7 @@ print(df_employees)
 # │ 8           ┆ Hana          ┆ 40      ┆ HR Specialist ┆ 78000  ┆ 2          ┆ NYC         │
 # └─────────────┴───────────────┴─────────┴───────────────┴────────┴────────────┴─────────────┘
 
-print(df_departments)
+print(lf_departments.collect())
 # shape: (5, 4)
 # ┌─────────┬─────────────────┬───────────────┬─────────┐
 # │ dept_id ┆ dept_name       ┆ region        ┆ budget  │
@@ -152,7 +131,7 @@ print(df_departments)
 # │ 50      ┆ Finance         ┆ Europe        ┆ 450000  │
 # └─────────┴─────────────────┴───────────────┴─────────┘
 
-print(df_projects)
+print(lf_projects.collect())
 # shape: (7, 4)
 # ┌────────────┬──────────────────┬─────────────┬───────┐
 # │ project_id ┆ project_name     ┆ employee_id ┆ hours │
@@ -168,7 +147,7 @@ print(df_projects)
 # │ 107        ┆ Security Audit   ┆ null        ┆ 20    │
 # └────────────┴──────────────────┴─────────────┴───────┘
 
-print(df_salary_bands)
+print(lf_salary_bands.collect())
 # shape: (4, 3)
 # ┌───────────┬────────────┬────────────┐
 # │ band      ┆ min_salary ┆ max_salary │
@@ -181,7 +160,7 @@ print(df_salary_bands)
 # │ executive ┆ 180000     ┆ 1000000    │
 # └───────────┴────────────┴────────────┘
 
-print(df_offices)
+print(lf_offices.collect())
 # shape: (4, 3)
 # ┌──────┬───────────────┬─────────────────────┐
 # │ code ┆ office_city   ┆ timezone            │
@@ -242,22 +221,25 @@ Employees with dept_id null or 99 do not appear in the result.
 Department 50 has no employees, so it also does not appear.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.dept_id,
-        d.dept_name,
-        d.region,
-        e.salary
-    FROM employees AS e
-    INNER JOIN departments AS d
-        ON e.dept_id = d.dept_id
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.dept_id,
+            d.dept_name,
+            d.region,
+            e.salary
+        FROM employees AS e
+        INNER JOIN departments as d
+            ON e.dept_id = d.dept_id
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 6)
 # ┌─────────────┬───────────────┬─────────┬─────────────────┬───────────────┬────────┐
 # │ employee_id ┆ employee_name ┆ dept_id ┆ dept_name       ┆ region        ┆ salary │
@@ -272,15 +254,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 40      ┆ Human Resources ┆ North America ┆ 78000  │
 # └─────────────┴───────────────┴─────────┴─────────────────┴───────────────┴────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_departments, on="dept_id", how="inner")
-    .select("employee_id", "employee_name", "dept_id", "dept_name", "region", "salary")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. LEFT JOIN / LEFT OUTER JOIN
 # =========================================================================================
@@ -292,21 +265,24 @@ This is useful when the left table is your main table and the right table is a
 lookup table.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.dept_id,
-        d.dept_name,
-        d.region
-    FROM employees AS e
-    LEFT JOIN departments AS d
-        ON e.dept_id = d.dept_id
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.dept_id,
+            d.dept_name,
+            d.region
+        FROM employees AS e
+        LEFT JOIN departments AS d
+            ON e.dept_id = d.dept_id
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 5)
 # ┌─────────────┬───────────────┬─────────┬─────────────────┬───────────────┐
 # │ employee_id ┆ employee_name ┆ dept_id ┆ dept_name       ┆ region        │
@@ -323,15 +299,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 40      ┆ Human Resources ┆ North America │
 # └─────────────┴───────────────┴─────────┴─────────────────┴───────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_departments, on="dept_id", how="left")
-    .select("employee_id", "employee_name", "dept_id", "dept_name", "region")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 4. RIGHT JOIN / RIGHT OUTER JOIN
 # =========================================================================================
@@ -346,20 +313,23 @@ Native Polars has how="right". Another common way to think about a right join is
 with the table order reversed.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        d.dept_id,
-        d.dept_name,
-        e.employee_id,
-        e.employee_name
-    FROM employees AS e
-    RIGHT JOIN departments AS d
-        ON e.dept_id = d.dept_id
-    ORDER BY d.dept_id, e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            d.dept_id,
+            d.dept_name,
+            e.employee_id,
+            e.employee_name
+        FROM employees AS e
+        RIGHT JOIN departments AS d
+            ON e.dept_id = d.dept_id
+        ORDER BY d.dept_id, e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (7, 4)
 # ┌─────────┬─────────────────┬─────────────┬───────────────┐
 # │ dept_id ┆ dept_name       ┆ employee_id ┆ employee_name │
@@ -375,15 +345,6 @@ print(out_sql.collect())
 # │ 50      ┆ Finance         ┆ null        ┆ null          │
 # └─────────┴─────────────────┴─────────────┴───────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_departments, on="dept_id", how="right")
-    .select("dept_id", "dept_name", "employee_id", "employee_name")
-    .sort("dept_id", "employee_id", nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 5. FULL JOIN / FULL OUTER JOIN
 # =========================================================================================
@@ -398,21 +359,24 @@ A practical FULL JOIN often uses COALESCE to combine the left/right key into one
 readable key column.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        COALESCE(e.dept_id, d.dept_id) AS dept_id,
-        e.employee_id,
-        e.employee_name,
-        d.dept_name,
-        d.region
-    FROM employees AS e
-    FULL JOIN departments AS d
-        ON e.dept_id = d.dept_id
-    ORDER BY dept_id, employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            COALESCE(e.dept_id, d.dept_id) AS dept_id_coales,
+            e.employee_id,
+            e.employee_name,
+            d.dept_name,
+            d.region
+        FROM employees AS e
+        FULL JOIN departments AS d
+            ON e.dept_id = d.dept_id
+        ORDER BY dept_id, employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (9, 5)
 # ┌─────────┬─────────────┬───────────────┬─────────────────┬───────────────┐
 # │ dept_id ┆ employee_id ┆ employee_name ┆ dept_name       ┆ region        │
@@ -430,25 +394,6 @@ print(out_sql.collect())
 # │ null    ┆ 6           ┆ Frank         ┆ null            ┆ null          │
 # └─────────┴─────────────┴───────────────┴─────────────────┴───────────────┘
 
-# Native Polars equivalent.
-# For full joins, keep both key columns, then coalesce them manually.
-out_native = (
-    lf_employees
-    .join(lf_departments, on="dept_id", how="full", suffix="_dept")
-    .with_columns(
-        pl.coalesce(c("dept_id"), c("dept_id_dept")).alias("dept_id_combined")
-    )
-    .select(
-        c("dept_id_combined").alias("dept_id"),
-        "employee_id",
-        "employee_name",
-        "dept_name",
-        "region",
-    )
-    .sort("dept_id", "employee_id", nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 6. USING when key names match
 # =========================================================================================
@@ -460,20 +405,23 @@ For teaching and debugging, ON is often clearer, but USING is convenient for
 simple equi joins.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        dept_id,
-        d.dept_name
-    FROM employees AS e
-    LEFT JOIN departments AS d
-        USING (dept_id)
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            dept_id,
+            d.dept_name
+        FROM employees AS e
+        LEFT JOIN departments AS d
+            USING (dept_id)
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 4)
 # ┌─────────────┬───────────────┬─────────┬─────────────────┐
 # │ employee_id ┆ employee_name ┆ dept_id ┆ dept_name       │
@@ -490,15 +438,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 40      ┆ Human Resources │
 # └─────────────┴───────────────┴─────────┴─────────────────┘
 
-# Native Polars equivalent: same-name key join.
-out_native = (
-    lf_employees
-    .join(lf_departments, on="dept_id", how="left")
-    .select("employee_id", "employee_name", "dept_id", "dept_name")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 7. Join on different key column names
 # =========================================================================================
@@ -508,21 +447,24 @@ When the key names differ, use ON with qualified column names.
 Here employees.office_code matches offices.code.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.office_code,
-        o.office_city,
-        o.timezone
-    FROM employees AS e
-    LEFT JOIN offices AS o
-        ON e.office_code = o.code
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.office_code,
+            o.office_city,
+            o.timezone
+        FROM employees AS e
+        LEFT JOIN offices AS o
+            ON e.office_code = o.code
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 5)
 # ┌─────────────┬───────────────┬─────────────┬───────────────┬─────────────────────┐
 # │ employee_id ┆ employee_name ┆ office_code ┆ office_city   ┆ timezone            │
@@ -539,15 +481,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ NYC         ┆ New York      ┆ America/New_York    │
 # └─────────────┴───────────────┴─────────────┴───────────────┴─────────────────────┘
 
-# Native Polars equivalent: left_on / right_on.
-out_native = (
-    lf_employees
-    .join(lf_offices, left_on="office_code", right_on="code", how="left")
-    .select("employee_id", "employee_name", "office_code", "office_city", "timezone")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 8. CROSS JOIN
 # =========================================================================================
@@ -561,29 +494,32 @@ Here we make a tiny table of scenarios and pair every department with every
 scenario.
 '''
 
-df_scenarios = pl.DataFrame(
+lf_scenarios = pl.DataFrame(
     {
         "scenario": ["base", "stretch"],
         "budget_multiplier": [1.0, 1.2],
     }
 )
-
-lf_scenarios = df_scenarios.lazy()
 ctx.register("scenarios", lf_scenarios)
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        d.dept_name,
-        s.scenario,
-        d.budget,
-        d.budget * s.budget_multiplier AS scenario_budget
-    FROM departments AS d
-    CROSS JOIN scenarios AS s
-    ORDER BY d.dept_id, s.scenario
-    """
+##---------------##
+
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            d.dept_name,
+            s.scenario,
+            d.budget,
+            d.budget * s.budget_multiplier AS scenario_budget
+        FROM departments AS d
+        CROSS JOIN scenarios AS s
+        ORDER BY d.dept_id, s.scenario
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (10, 4)
 # ┌─────────────────┬──────────┬─────────┬─────────────────┐
 # │ dept_name       ┆ scenario ┆ budget  ┆ scenario_budget │
@@ -602,20 +538,6 @@ print(out_sql.collect())
 # │ Finance         ┆ stretch  ┆ 450000  ┆ 540000.000      │
 # └─────────────────┴──────────┴─────────┴─────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_departments
-    .join(lf_scenarios, how="cross")
-    .select(
-        "dept_name",
-        "scenario",
-        "budget",
-        (c("budget") * c("budget_multiplier")).alias("scenario_budget"),
-    )
-    .sort("dept_name", "scenario")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 9. SEMI JOIN
 # =========================================================================================
@@ -630,19 +552,22 @@ Here we keep employees that have at least one project.
 Bob appears only once even though he has two project rows.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.role
-    FROM employees AS e
-    LEFT SEMI JOIN projects AS p
-        ON e.employee_id = p.employee_id
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.role
+        FROM employees AS e
+        LEFT SEMI JOIN projects AS p
+            ON e.employee_id = p.employee_id
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌─────────────┬───────────────┬───────────────┐
 # │ employee_id ┆ employee_name ┆ role          │
@@ -655,15 +580,6 @@ print(out_sql.collect())
 # │ 5           ┆ Evan          ┆ Marketer      │
 # └─────────────┴───────────────┴───────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_projects, on="employee_id", how="semi")
-    .select("employee_id", "employee_name", "role")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 10. ANTI JOIN
 # =========================================================================================
@@ -674,19 +590,22 @@ table.
 Here we find employees with no project assignments.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.role
-    FROM employees AS e
-    LEFT ANTI JOIN projects AS p
-        ON e.employee_id = p.employee_id
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.role
+        FROM employees AS e
+        LEFT ANTI JOIN projects AS p
+            ON e.employee_id = p.employee_id
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌─────────────┬───────────────┬───────────────┐
 # │ employee_id ┆ employee_name ┆ role          │
@@ -699,15 +618,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ HR Specialist │
 # └─────────────┴───────────────┴───────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_projects, on="employee_id", how="anti")
-    .select("employee_id", "employee_name", "role")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 11. Self join
 # =========================================================================================
@@ -718,20 +628,23 @@ Use table aliases to distinguish the two roles.
 Here employees is used once as employee rows and once as manager rows.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.manager_id,
-        m.employee_name AS manager_name
-    FROM employees AS e
-    LEFT JOIN employees AS m
-        ON e.manager_id = m.employee_id
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            e.manager_id,
+            m.employee_name AS manager_name
+        FROM employees AS e
+        LEFT JOIN employees AS m
+            ON e.manager_id = m.employee_id
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 4)
 # ┌─────────────┬───────────────┬────────────┬──────────────┐
 # │ employee_id ┆ employee_name ┆ manager_id ┆ manager_name │
@@ -748,19 +661,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 2          ┆ Bob          │
 # └─────────────┴───────────────┴────────────┴──────────────┘
 
-# Native Polars equivalent.
-lf_managers = lf_employees.select(
-    c("employee_id").alias("manager_id_lookup"),
-    c("employee_name").alias("manager_name"),
-)
-out_native = (
-    lf_employees
-    .join(lf_managers, left_on="manager_id", right_on="manager_id_lookup", how="left")
-    .select("employee_id", "employee_name", "manager_id", "manager_name")
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 12. Join plus aggregation: projects per employee
 # =========================================================================================
@@ -773,21 +673,24 @@ Here we join employees to projects, then summarize the project workload per
 employee. LEFT JOIN keeps employees with no projects.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        COUNT(p.project_id) AS n_projects,
-        COALESCE(SUM(p.hours), 0) AS total_project_hours
-    FROM employees AS e
-    LEFT JOIN projects AS p
-        ON e.employee_id = p.employee_id
-    GROUP BY e.employee_id, e.employee_name
-    ORDER BY e.employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id,
+            e.employee_name,
+            COUNT(p.project_id) AS n_projects,
+            COALESCE(SUM(p.hours), 0) AS total_project_hours
+        FROM employees AS e
+        LEFT JOIN projects AS p
+            ON e.employee_id = p.employee_id
+        GROUP BY e.employee_id, e.employee_name
+        ORDER BY e.employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 4)
 # ┌─────────────┬───────────────┬────────────┬─────────────────────┐
 # │ employee_id ┆ employee_name ┆ n_projects ┆ total_project_hours │
@@ -804,19 +707,6 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 0          ┆ 0                   │
 # └─────────────┴───────────────┴────────────┴─────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_projects, on="employee_id", how="left")
-    .group_by("employee_id", "employee_name")
-    .agg(
-        c("project_id").count().alias("n_projects"),
-        c("hours").sum().fill_null(0).alias("total_project_hours"),
-    )
-    .sort("employee_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 13. Duplicate column names and qualification
 # =========================================================================================
@@ -830,21 +720,24 @@ For example, both employees and projects have employee_id. The SELECT below
 chooses one employee_id and renames project columns clearly.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        e.employee_id AS employee_id,
-        e.employee_name AS employee_name,
-        p.project_id AS project_id,
-        p.project_name AS project_name,
-        p.hours AS project_hours
-    FROM employees AS e
-    INNER JOIN projects AS p
-        ON e.employee_id = p.employee_id
-    ORDER BY e.employee_id, p.project_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            e.employee_id AS employee_id,
+            e.employee_name AS employee_name,
+            p.project_id AS project_id,
+            p.project_name AS project_name,
+            p.hours AS project_hours
+        FROM employees AS e
+        INNER JOIN projects AS p
+            ON e.employee_id = p.employee_id
+        ORDER BY e.employee_id, p.project_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 5)
 # ┌─────────────┬───────────────┬────────────┬──────────────────┬───────────────┐
 # │ employee_id ┆ employee_name ┆ project_id ┆ project_name     ┆ project_hours │
@@ -857,21 +750,6 @@ print(out_sql.collect())
 # │ 4           ┆ Diana         ┆ 104        ┆ CRM              ┆ 100           │
 # │ 5           ┆ Evan          ┆ 105        ┆ Brand Refresh    ┆ 60            │
 # └─────────────┴───────────────┴────────────┴──────────────────┴───────────────┘
-
-# Native Polars equivalent.
-out_native = (
-    lf_employees
-    .join(lf_projects, on="employee_id", how="inner", suffix="_project")
-    .select(
-        c("employee_id").alias("employee_id"),
-        c("employee_name").alias("employee_name"),
-        c("project_id").alias("project_id"),
-        c("project_name").alias("project_name"),
-        c("hours").alias("project_hours"),
-    )
-    .sort("employee_id", "project_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 14. NATURAL JOIN
@@ -886,19 +764,18 @@ can change.
 Use explicit ON or USING in most real code.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        employee_id,
-        employee_name,
-        dept_id,
-        dept_name
-    FROM employees
-    NATURAL INNER JOIN departments
-    ORDER BY employee_id
-    """
+print(
+    ctx
+    .execute(
+        '''
+        SELECT employee_id, employee_name, dept_id, dept_name
+        FROM employees
+        NATURAL INNER JOIN departments
+        ORDER BY employee_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 4)
 # ┌─────────────┬───────────────┬─────────┬─────────────────┐
 # │ employee_id ┆ employee_name ┆ dept_id ┆ dept_name       │
@@ -913,24 +790,8 @@ print(out_sql.collect())
 # │ 8           ┆ Hana          ┆ 40      ┆ Human Resources │
 # └─────────────┴───────────────┴─────────┴─────────────────┘
 
-# Safer explicit equivalent.
-out_sql_explicit = ctx.execute(
-    """
-    SELECT
-        e.employee_id,
-        e.employee_name,
-        e.dept_id,
-        d.dept_name
-    FROM employees AS e
-    INNER JOIN departments AS d
-        ON e.dept_id = d.dept_id
-    ORDER BY e.employee_id
-    """
-)
-print(out_sql_explicit.collect())
-
 # =========================================================================================
-# 17. Join quick map
+# 16. Join quick map
 # =========================================================================================
 '''
 Quick SQL -> native Polars map:

@@ -1,27 +1,21 @@
 '''
 Polars SQL aggregation, GROUP BY, GROUP BY ALL, HAVING, and aggregate FILTER.
 
-Main ideas:
-1. Aggregate functions reduce many rows into one summary row.
-2. GROUP BY creates one summary row per group key or key combination.
-3. GROUP BY ALL automatically groups by all non-aggregate projected columns.
-4. WHERE filters input rows BEFORE aggregation.
-5. HAVING filters grouped summary rows AFTER aggregation.
-6. FILTER (WHERE ...) attached to one aggregate lets different aggregates use
-   different row subsets in the same query.
-7. COUNT(*) counts rows, while COUNT(column) counts non-null values in that column.
-8. COUNT(DISTINCT column) counts unique non-null values.
-
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize it.
-+ Grouping keys remain normal output columns; there is no pandas-style index.
-+ Use ORDER BY after GROUP BY when deterministic result order matters.
-+ Polars SQL supports aggregate functions such as COUNT, SUM, AVG, MIN, MAX,
-  MEDIAN, STDDEV, VARIANCE, QUANTILE_CONT, QUANTILE_DISC, CORR, COVAR,
-  FIRST, LAST, and STRING_AGG.
-+ Window functions are not the focus here; they are covered in the later
-  SQL window/ranking file.
+1. Whole-table aggregation
+2. COUNT(*) vs COUNT(column)
+3. GROUP BY one key
+4. Multiple aggregates per group
+5. GROUP BY multiple keys
+6. GROUP BY ALL (not all sql languages support)
+7. WHERE before GROUP BY
+8. HAVING after GROUP BY
+9. WHERE and HAVING together
+10. Aggregate FILTER (WHERE ...)
+11. Null group keys
+12. FIRST, LAST, and STRING_AGG
+13. Quantiles, correlation, and covariance
+14. SQLContext example
+15. Common mistakes
 '''
 
 import datetime as dt
@@ -51,7 +45,7 @@ We derive gross_amount, discount_amount, net_amount, and total_amount using nati
 Polars once, then use SQL to aggregate those columns.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [
             1001, 1002, 1003, 1004, 1005,
@@ -119,8 +113,8 @@ df_orders = pl.DataFrame(
 
 # Add derived numeric columns in a few separate steps so each new column can
 # safely depend on columns created earlier.
-df_orders = (
-    df_orders
+lf_orders = (
+    lf_orders
     .with_columns(
         (c("quantity") * c("unit_price")).alias("gross_amount")
     )
@@ -135,9 +129,7 @@ df_orders = (
     )
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (15, 17)
 # ┌──────────┬──────────┬────────┬──────────┬──────────┬───┬──────────────┬─────────────────┬────────────┬──────────────┐
 # │ order_id ┆ customer ┆ region ┆ product  ┆ quantity ┆ … ┆ gross_amount ┆ discount_amount ┆ net_amount ┆ total_amount │
@@ -161,8 +153,6 @@ print(df_orders)
 # │ 1015     ┆ Henry    ┆ East   ┆ Mouse    ┆ 6        ┆ … ┆ 210.000      ┆ 0.000           ┆ 210.000    ┆ 214.000      │
 # └──────────┴──────────┴────────┴──────────┴──────────┴───┴──────────────┴─────────────────┴────────────┴──────────────┘
 
-print(df_orders.schema)
-
 # =========================================================================================
 # 1. Whole-table aggregation
 # =========================================================================================
@@ -174,20 +164,23 @@ COUNT(promo_code) counts non-null promo_code values.
 COUNT(DISTINCT customer) counts unique non-null customers.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        COUNT(*) AS n_orders,
-        COUNT(promo_code) AS n_orders_with_promo,
-        COUNT(DISTINCT customer) AS n_unique_customers,
-        SUM(total_amount) AS total_sales,
-        AVG(total_amount) AS avg_order_value,
-        MIN(total_amount) AS min_order_value,
-        MAX(total_amount) AS max_order_value
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            COUNT(*) AS n_orders,
+            COUNT(promo_code) AS n_orders_with_promo,
+            COUNT(DISTINCT customer) AS n_unique_customers,
+            SUM(total_amount) AS total_sales,
+            AVG(total_amount) AS avg_order_value,
+            MIN(total_amount) AS min_order_value,
+            MAX(total_amount) AS max_order_value
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 7)
 # ┌──────────┬───────────────────┬───────────────────┬─────────────┬─────────────────┬─────────────────┬─────────────────┐
 # │ n_orders ┆ n_orders_with_pro ┆ n_unique_customer ┆ total_sales ┆ avg_order_value ┆ min_order_value ┆ max_order_value │
@@ -197,18 +190,6 @@ print(out_sql.collect())
 # ╞══════════╪═══════════════════╪═══════════════════╪═════════════╪═════════════════╪═════════════════╪═════════════════╡
 # │ 15       ┆ 9                 ┆ 7                 ┆ 3976.250    ┆ 265.083         ┆ 39.000          ┆ 692.000         │
 # └──────────┴───────────────────┴───────────────────┴─────────────┴─────────────────┴─────────────────┴─────────────────┘
-
-# Native Polars equivalent.
-out_native = lf_orders.select(
-    pl.len().alias("n_orders"),
-    c("promo_code").count().alias("n_orders_with_promo"),
-    c("customer").n_unique().alias("n_unique_customers"),
-    c("total_amount").sum().alias("total_sales"),
-    c("total_amount").mean().alias("avg_order_value"),
-    c("total_amount").min().alias("min_order_value"),
-    c("total_amount").max().alias("max_order_value"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 2. COUNT(*) vs COUNT(column)
@@ -220,18 +201,21 @@ Here customer_rating has nulls, so COUNT(*) and COUNT(customer_rating) differ.
 AVG(customer_rating) also ignores null ratings.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        COUNT(*) AS n_rows,
-        COUNT(customer_rating) AS n_rated_orders,
-        AVG(customer_rating) AS avg_rating,
-        MIN(customer_rating) AS min_rating,
-        MAX(customer_rating) AS max_rating
-    FROM self
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            COUNT(*) AS n_rows,
+            COUNT(customer_rating) AS n_rated_orders,
+            AVG(customer_rating) AS avg_rating,
+            MIN(customer_rating) AS min_rating,
+            MAX(customer_rating) AS max_rating
+        FROM self
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 5)
 # ┌────────┬────────────────┬────────────┬────────────┬────────────┐
 # │ n_rows ┆ n_rated_orders ┆ avg_rating ┆ min_rating ┆ max_rating │
@@ -240,16 +224,6 @@ print(out_sql.collect())
 # ╞════════╪════════════════╪════════════╪════════════╪════════════╡
 # │ 15     ┆ 10             ┆ 4.000      ┆ 2          ┆ 5          │
 # └────────┴────────────────┴────────────┴────────────┴────────────┘
-
-# Native Polars equivalent.
-out_native = lf_orders.select(
-    pl.len().alias("n_rows"),
-    c("customer_rating").count().alias("n_rated_orders"),
-    c("customer_rating").mean().alias("avg_rating"),
-    c("customer_rating").min().alias("min_rating"),
-    c("customer_rating").max().alias("max_rating"),
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 3. GROUP BY one key
@@ -261,19 +235,22 @@ Polars does not guarantee group output order unless you sort explicitly, so use
 ORDER BY when teaching or reporting.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        COUNT(*) AS n_orders,
-        SUM(total_amount) AS total_sales,
-        AVG(total_amount) AS avg_order_value
-    FROM self
-    GROUP BY region
-    ORDER BY region NULLS LAST
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            COUNT(*) AS n_orders,
+            SUM(total_amount) AS total_sales,
+            AVG(total_amount) AS avg_order_value
+        FROM self
+        GROUP BY region
+        ORDER BY region NULLS LAST
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 4)
 # ┌────────┬──────────┬─────────────┬─────────────────┐
 # │ region ┆ n_orders ┆ total_sales ┆ avg_order_value │
@@ -286,19 +263,6 @@ print(out_sql.collect())
 # │ West   ┆ 3        ┆ 308.000     ┆ 102.667         │
 # │ null   ┆ 1        ┆ 692.000     ┆ 692.000         │
 # └────────┴──────────┴─────────────┴─────────────────┘
-
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_orders"),
-        c("total_amount").sum().alias("total_sales"),
-        c("total_amount").mean().alias("avg_order_value"),
-    )
-    .sort("region", nulls_last=True)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 4. Multiple aggregates per group
@@ -313,25 +277,28 @@ Common aggregate functions:
 + FIRST / LAST
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        product,
-        COUNT(*) AS n_orders,
-        SUM(quantity) AS units_sold,
-        SUM(total_amount) AS total_sales,
-        AVG(total_amount) AS avg_order_value,
-        MIN(total_amount) AS min_order_value,
-        MAX(total_amount) AS max_order_value,
-        MEDIAN(total_amount) AS median_order_value,
-        STDDEV(total_amount) AS std_order_value,
-        VARIANCE(total_amount) AS var_order_value
-    FROM self
-    GROUP BY product
-    ORDER BY total_sales DESC
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            product,
+            COUNT(*) AS n_orders,
+            SUM(quantity) AS units_sold,
+            SUM(total_amount) AS total_sales,
+            AVG(total_amount) AS avg_order_value,
+            MIN(total_amount) AS min_order_value,
+            MAX(total_amount) AS max_order_value,
+            MEDIAN(total_amount) AS median_order_value,
+            STDDEV(total_amount) AS std_order_value,
+            VARIANCE(total_amount) AS var_order_value
+        FROM self
+        GROUP BY product
+        ORDER BY total_sales DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 10)
 # ┌──────────┬──────────┬────────────┬─────────────┬─────────────┬───┬────────────┬────────────┬────────────┬────────────┐
 # │ product  ┆ n_orders ┆ units_sold ┆ total_sales ┆ avg_order_v ┆ … ┆ max_order_ ┆ median_ord ┆ std_order_ ┆ var_order_ │
@@ -345,25 +312,6 @@ print(out_sql.collect())
 # │ Mouse    ┆ 5        ┆ 19         ┆ 676.250     ┆ 135.250     ┆ … ┆ 214.000    ┆ 144.000    ┆ 66.061     ┆ 4364.062   │
 # └──────────┴──────────┴────────────┴─────────────┴─────────────┴───┴────────────┴────────────┴────────────┴────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .group_by("product")
-    .agg(
-        pl.len().alias("n_orders"),
-        c("quantity").sum().alias("units_sold"),
-        c("total_amount").sum().alias("total_sales"),
-        c("total_amount").mean().alias("avg_order_value"),
-        c("total_amount").min().alias("min_order_value"),
-        c("total_amount").max().alias("max_order_value"),
-        c("total_amount").median().alias("median_order_value"),
-        c("total_amount").std().alias("std_order_value"),
-        c("total_amount").var().alias("var_order_value"),
-    )
-    .sort("total_sales", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 5. GROUP BY multiple keys
 # =========================================================================================
@@ -374,19 +322,22 @@ This is the SQL equivalent of Polars:
     .group_by("region", "status")
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        status,
-        COUNT(*) AS n_orders,
-        SUM(total_amount) AS total_sales
-    FROM self
-    GROUP BY region, status
-    ORDER BY region NULLS LAST, status
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            status,
+            COUNT(*) AS n_orders,
+            SUM(total_amount) AS total_sales
+        FROM self
+        GROUP BY region, status
+        ORDER BY region NULLS LAST, status
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 4)
 # ┌────────┬───────────┬──────────┬─────────────┐
 # │ region ┆ status    ┆ n_orders ┆ total_sales │
@@ -403,20 +354,8 @@ print(out_sql.collect())
 # │ null   ┆ paid      ┆ 1        ┆ 692.000     │
 # └────────┴───────────┴──────────┴─────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .group_by("region", "status")
-    .agg(
-        pl.len().alias("n_orders"),
-        c("total_amount").sum().alias("total_sales"),
-    )
-    .sort(["region", "status"], nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
-# 6. GROUP BY ALL
+# 6. GROUP BY ALL (not all sql languages support)
 # =========================================================================================
 '''
 GROUP BY ALL is a Polars SQL convenience.
@@ -427,19 +366,22 @@ expressions, or literal values.
 This avoids repeating the same key columns in SELECT and GROUP BY.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        status,
-        SUM(total_amount) AS total_sales,
-        COUNT(*) AS n_orders
-    FROM self
-    GROUP BY ALL
-    ORDER BY region NULLS LAST, status
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            status,
+            SUM(total_amount) AS total_sales,
+            COUNT(*) AS n_orders
+        FROM self
+        GROUP BY ALL
+        ORDER BY region NULLS LAST, status
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (8, 4)
 # ┌────────┬───────────┬─────────────┬──────────┐
 # │ region ┆ status    ┆ total_sales ┆ n_orders │
@@ -455,18 +397,7 @@ print(out_sql.collect())
 # │ West   ┆ pending   ┆ 164.000     ┆ 2        │
 # │ null   ┆ paid      ┆ 692.000     ┆ 1        │
 # └────────┴───────────┴─────────────┴──────────┘
-
-# Native Polars equivalent: write the grouping keys explicitly.
-out_native = (
-    lf_orders
-    .group_by("region", "status")
-    .agg(
-        c("total_amount").sum().alias("total_sales"),
-        pl.len().alias("n_orders"),
-    )
-    .sort(["region", "status"], nulls_last=True)
-)
-print(out_native.collect())
+'''automatically grouped by region and status'''
 
 # =========================================================================================
 # 7. WHERE before GROUP BY
@@ -480,19 +411,22 @@ Example:
 Rows with status = pending/cancelled/refunded are removed before GROUP BY sees them.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        COUNT(*) AS n_paid_orders,
-        SUM(total_amount) AS paid_sales
-    FROM self
-    WHERE status = 'paid'
-    GROUP BY region
-    ORDER BY region NULLS LAST
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            COUNT(*) AS n_paid_orders,
+            SUM(total_amount) AS paid_sales
+        FROM self
+        WHERE status = 'paid'
+        GROUP BY region
+        ORDER BY region NULLS LAST
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 3)
 # ┌────────┬───────────────┬────────────┐
 # │ region ┆ n_paid_orders ┆ paid_sales │
@@ -506,19 +440,6 @@ print(out_sql.collect())
 # │ null   ┆ 1             ┆ 692.000    │
 # └────────┴───────────────┴────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("total_amount").sum().alias("paid_sales"),
-    )
-    .sort("region", nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 8. HAVING after GROUP BY
 # =========================================================================================
@@ -531,19 +452,22 @@ Use HAVING for group-level conditions such as:
     COUNT(*) >= 2
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        COUNT(*) AS n_orders,
-        SUM(total_amount) AS total_sales
-    FROM self
-    GROUP BY region
-    HAVING SUM(total_amount) >= 500 AND COUNT(*) >= 2
-    ORDER BY total_sales DESC
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            COUNT(*) AS n_orders,
+            SUM(total_amount) AS total_sales
+        FROM self
+        GROUP BY region
+        HAVING SUM(total_amount) >= 500 AND COUNT(*) >= 2
+        ORDER BY total_sales DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (3, 3)
 # ┌────────┬──────────┬─────────────┐
 # │ region ┆ n_orders ┆ total_sales │
@@ -554,19 +478,6 @@ print(out_sql.collect())
 # │ East   ┆ 5        ┆ 890.750     │
 # │ South  ┆ 2        ┆ 845.000     │
 # └────────┴──────────┴─────────────┘
-
-# Native Polars equivalent: aggregate first, then filter the aggregated result.
-out_native = (
-    lf_orders
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_orders"),
-        c("total_amount").sum().alias("total_sales"),
-    )
-    .filter((c("total_sales") >= 500) & (c("n_orders") >= 2))
-    .sort("total_sales", descending=True)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 9. WHERE and HAVING together
@@ -582,20 +493,23 @@ Execution idea:
 5. SELECT / ORDER BY output
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        product,
-        COUNT(*) AS n_paid_orders,
-        SUM(total_amount) AS paid_sales
-    FROM self
-    WHERE status = 'paid'
-    GROUP BY product
-    HAVING SUM(total_amount) >= 200
-    ORDER BY paid_sales DESC
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            product,
+            COUNT(*) AS n_paid_orders,
+            SUM(total_amount) AS paid_sales
+        FROM self
+        WHERE status = 'paid'
+        GROUP BY product
+        HAVING SUM(total_amount) >= 200
+        ORDER BY paid_sales DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (4, 3)
 # ┌──────────┬───────────────┬────────────┐
 # │ product  ┆ n_paid_orders ┆ paid_sales │
@@ -608,48 +522,37 @@ print(out_sql.collect())
 # │ Mouse    ┆ 3             ┆ 467.000    │
 # └──────────┴───────────────┴────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .group_by("product")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("total_amount").sum().alias("paid_sales"),
-    )
-    .filter(c("paid_sales") >= 200)
-    .sort("paid_sales", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 10. Aggregate FILTER (WHERE ...)
 # =========================================================================================
 '''
-An aggregate-level FILTER lets different summary columns use different subsets
-of rows in the same grouped query.
+An aggregate-level FILTER lets different summary columns
+use different subsets of rows in the same grouped query.
 
 This is different from query-level WHERE:
 + WHERE removes rows for the entire query.
 + FILTER (WHERE ...) removes rows only for that one aggregate expression.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        COUNT(*) AS n_all_orders,
-        SUM(total_amount) AS all_sales,
-        SUM(total_amount) FILTER (WHERE status = 'paid') AS paid_sales,
-        SUM(total_amount) FILTER (WHERE status <> 'paid') AS non_paid_sales,
-        COUNT(*) FILTER (WHERE priority) AS n_priority_orders,
-        AVG(customer_rating) FILTER (WHERE customer_rating IS NOT NULL) AS avg_rating
-    FROM self
-    GROUP BY region
-    ORDER BY region NULLS LAST
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            region,
+            COUNT(*) AS n_all_orders,
+            SUM(total_amount) AS all_sales,
+            SUM(total_amount) FILTER (WHERE status = 'paid') AS paid_sales,
+            SUM(total_amount) FILTER (WHERE status <> 'paid') AS non_paid_sales,
+            COUNT(*) FILTER (WHERE priority) AS n_priority_orders,
+            AVG(customer_rating) FILTER (WHERE customer_rating IS NOT NULL) AS avg_rating
+        FROM self
+        GROUP BY region
+        ORDER BY region NULLS LAST
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 7)
 # ┌────────┬──────────────┬───────────┬────────────┬────────────────┬───────────────────┬────────────┐
 # │ region ┆ n_all_orders ┆ all_sales ┆ paid_sales ┆ non_paid_sales ┆ n_priority_orders ┆ avg_rating │
@@ -663,22 +566,6 @@ print(out_sql.collect())
 # │ null   ┆ 1            ┆ 692.000   ┆ 692.000    ┆ 0.000          ┆ 1                 ┆ 4.000      │
 # └────────┴──────────────┴───────────┴────────────┴────────────────┴───────────────────┴────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_all_orders"),
-        c("total_amount").sum().alias("all_sales"),
-        c("total_amount").filter(c("status") == "paid").sum().alias("paid_sales"),
-        c("total_amount").filter(c("status") != "paid").sum().alias("non_paid_sales"),
-        c("order_id").filter(c("priority")).count().alias("n_priority_orders"),
-        c("customer_rating").filter(c("customer_rating").is_not_null()).mean().alias("avg_rating"),
-    )
-    .sort("region", nulls_last=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 11. Null group keys
 # =========================================================================================
@@ -689,8 +576,9 @@ If you do not want null-key groups, filter them out with WHERE before grouping.
 '''
 
 print(
-    lf_orders.sql(
-        """
+    lf_orders
+    .sql(
+        '''
         SELECT
             region,
             COUNT(*) AS n_orders,
@@ -698,8 +586,9 @@ print(
         FROM self
         GROUP BY region
         ORDER BY region NULLS LAST
-        """
-    ).collect()
+        '''
+    )
+    .collect()
 )
 # shape: (5, 3)
 # ┌────────┬──────────┬─────────────┐
@@ -715,7 +604,8 @@ print(
 # └────────┴──────────┴─────────────┘
 
 print(
-    lf_orders.sql(
+    lf_orders
+    .sql(
         """
         SELECT
             region,
@@ -740,20 +630,6 @@ print(
 # │ West   ┆ 3        ┆ 308.000     │
 # └────────┴──────────┴─────────────┘
 
-# Native Polars equivalent for dropping null-key groups.
-out_native = (
-    lf_orders
-    .drop_nulls("region")
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_orders"),
-        c("total_amount").sum().alias("total_sales"),
-    )
-    .sort("region")
-)
-
-print(out_native.collect())
-
 # =========================================================================================
 # 12. FIRST, LAST, and STRING_AGG
 # =========================================================================================
@@ -769,20 +645,22 @@ Note:
     A later file covers subqueries and CTEs in more detail.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        region,
-        FIRST(customer) AS first_customer_seen,
-        LAST(customer) AS last_customer_seen,
-        STRING_AGG(product, ', ' ORDER BY total_amount DESC LIMIT 3) AS top_3_products_by_value
-    FROM self
-    WHERE region IS NOT NULL
-    GROUP BY region
-    ORDER BY region
-    """
+print(
+    lf_orders
+    .sql(
+        """
+        SELECT
+            region,
+            FIRST(customer) AS first_customer_seen,
+            LAST(customer) AS last_customer_seen,
+            STRING_AGG(product, ', ' ORDER BY total_amount DESC LIMIT 3) AS top_3_products_by_value
+        FROM self
+        WHERE region IS NOT NULL
+        GROUP BY region
+        ORDER BY region
+        """
+    ).collect()
 )
-print(out_sql.collect())
 # shape: (4, 4)
 # ┌────────┬─────────────────────┬────────────────────┬──────────────────────────┐
 # │ region ┆ first_customer_seen ┆ last_customer_seen ┆ top_3_products_by_value  │
@@ -806,23 +684,25 @@ QUANTILE_DISC chooses a discrete observed value.
 CORR and COVAR operate on two numeric columns.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        product,
-        MEDIAN(total_amount) AS median_total,
-        QUANTILE_CONT(total_amount, 0.75) AS q75_cont,
-        QUANTILE_DISC(total_amount, 0.75) AS q75_disc,
-        STDDEV(total_amount) AS std_total,
-        VARIANCE(total_amount) AS var_total,
-        CORR(quantity, total_amount) AS qty_total_corr,
-        COVAR(quantity, total_amount) AS qty_total_covar
-    FROM self
-    GROUP BY product
-    ORDER BY product
-    """
+print(
+    lf_orders
+    .sql(
+        """
+        SELECT
+            product,
+            MEDIAN(total_amount) AS median_total,
+            QUANTILE_CONT(total_amount, 0.75) AS q75_cont,
+            QUANTILE_DISC(total_amount, 0.75) AS q75_disc,
+            STDDEV(total_amount) AS std_total,
+            VARIANCE(total_amount) AS var_total,
+            CORR(quantity, total_amount) AS qty_total_corr,
+            COVAR(quantity, total_amount) AS qty_total_covar
+        FROM self
+        GROUP BY product
+        ORDER BY product
+        """
+    ).collect()
 )
-print(out_sql.collect())
 # shape: (4, 8)
 # ┌──────────┬──────────────┬──────────┬──────────┬───────────┬───────────┬────────────────┬─────────────────┐
 # │ product  ┆ median_total ┆ q75_cont ┆ q75_disc ┆ std_total ┆ var_total ┆ qty_total_corr ┆ qty_total_covar │
@@ -835,25 +715,6 @@ print(out_sql.collect())
 # │ Mouse    ┆ 144.000      ┆ 170.250  ┆ 170.250  ┆ 66.061    ┆ 4364.062  ┆ 0.998          ┆ 126.875         │
 # └──────────┴──────────────┴──────────┴──────────┴───────────┴───────────┴────────────────┴─────────────────┘
 
-# Native Polars equivalent for the most common statistics.
-# Exact quantile interpolation choices can differ by API/interpolation setting,
-# so be explicit when you need exact parity.
-out_native = (
-    lf_orders
-    .group_by("product")
-    .agg(
-        c("total_amount").median().alias("median_total"),
-        c("total_amount").quantile(0.75, interpolation="linear").alias("q75_cont"),
-        c("total_amount").quantile(0.75, interpolation="nearest").alias("q75_nearest"),
-        c("total_amount").std().alias("std_total"),
-        c("total_amount").var().alias("var_total"),
-        pl.corr("quantity", "total_amount").alias("qty_total_corr"),
-        pl.cov("quantity", "total_amount").alias("qty_total_covar"),
-    )
-    .sort("product")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 14. SQLContext example
 # =========================================================================================
@@ -865,23 +726,23 @@ registered table name.
 '''
 
 ctx = pl.SQLContext(orders=lf_orders)
-
-out_sql = ctx.execute(
-    """
-    SELECT
-        region,
-        product,
-        COUNT(*) AS n_orders,
-        SUM(total_amount) AS total_sales
-    FROM orders
-    WHERE status = 'paid'
-    GROUP BY region, product
-    HAVING SUM(total_amount) >= 100
-    ORDER BY region NULLS LAST, total_sales DESC
-    """
+print(
+    ctx
+    .execute(
+        """
+        SELECT
+            region,
+            product,
+            COUNT(*) AS n_orders,
+            SUM(total_amount) AS total_sales
+        FROM orders
+        WHERE status = 'paid'
+        GROUP BY region, product
+        HAVING SUM(total_amount) >= 100
+        ORDER BY region NULLS LAST, total_sales DESC
+        """
+    ).collect()
 )
-
-print(out_sql.collect())
 # shape: (10, 4)
 # ┌────────┬──────────┬──────────┬─────────────┐
 # │ region ┆ product  ┆ n_orders ┆ total_sales │
