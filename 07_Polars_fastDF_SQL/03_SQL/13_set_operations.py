@@ -1,31 +1,23 @@
 '''
 Polars SQL set operations: UNION, UNION ALL, INTERSECT, EXCEPT, and BY NAME variants.
 
-Main ideas:
-1. Set operations combine the result of two or more SELECT statements vertically.
-2. UNION removes duplicate rows.
-3. UNION ALL keeps duplicate rows.
-4. INTERSECT keeps rows that appear in both result sets.
-5. EXCEPT keeps rows from the first result set that do not appear in the second result set.
-6. BY NAME variants align columns by column name instead of by ordinal position.
-7. Positional set operations require the SELECT branches to return compatible columns
-   in compatible order.
-8. BY NAME is useful when two sources have the same logical columns but different
-   column order, or when one source has extra columns.
+Set operations combine the result of two or more SELECT statements vertically.
 
-Important Polars SQL notes:
-+ SQL set operations operate on SELECT outputs, not directly on Python objects.
-+ SQLContext is the clearest way to register multiple named tables.
-+ Set operations do not guarantee a teaching/reporting order by themselves.
-  Sort the result after the SQL query, or use ORDER BY when appropriate.
-+ UNION and INTERSECT/EXCEPT style operations are distinct by default.
-+ UNION ALL keeps all rows, including duplicates.
-+ UNION [ALL] BY NAME can combine columns from both sides and fill missing
-  columns with null.
-+ INTERSECT BY NAME and EXCEPT BY NAME compare commonly-named columns by name
-  instead of by position.
-+ Polars DataFrames have no custom row index, so set operations compare normal
-  column values only.
+1. UNION: combines result sets and removes duplicate rows.
+2. UNION ALL: combines result sets and keeps every row.
+3. UNION ALL with a source label column
+4. INTERSECT: returns rows that appear in both SELECT outputs.
+5. EXCEPT: returns rows from the first SELECT output that do not appear in the second SELECT output.
+6. Reverse EXCEPT direction
+7. Set operations after filtering
+8. UNION BY NAME: aligns columns by column name instead of by position.
+9. UNION ALL BY NAME
+10. Positional matching vs BY NAME matching
+11. INTERSECT BY NAME
+12. EXCEPT BY NAME
+13. Chaining after a SQL set operation
+14. pl.sql example
+15. Common mistakes
 '''
 
 import datetime as dt
@@ -56,7 +48,7 @@ We also create two profile tables with different column order / different column
 to demonstrate BY NAME set operations.
 '''
 
-df_online = pl.DataFrame(
+lf_online = pl.LazyFrame(
     {
         "user_id": [1, 2, 3, 4, 5, 6],
         "user_name": ["Alice", "Bob", "Charlie", "Diana", "Evan", "Fiona"],
@@ -74,7 +66,7 @@ df_online = pl.DataFrame(
     }
 )
 
-df_retail = pl.DataFrame(
+lf_retail = pl.LazyFrame(
     {
         "user_id": [3, 4, 5, 7, 8, 9],
         "user_name": ["Charlie", "Diana", "Evan", "Gina", "Henry", "Ivy"],
@@ -94,7 +86,7 @@ df_retail = pl.DataFrame(
 
 # Same logical keys as online/retail, but the column order is different and
 # one table contains an extra age column.
-df_profile_a = pl.DataFrame(
+lf_profile_a = pl.LazyFrame(
     {
         "user_id": [1, 2, 3],
         "user_name": ["Alice", "Bob", "Charlie"],
@@ -102,7 +94,7 @@ df_profile_a = pl.DataFrame(
     }
 )
 
-df_profile_b = pl.DataFrame(
+lf_profile_b = pl.LazyFrame(
     {
         "country": ["US", "CA", "KR", "JP"],
         "age": [30, 25, 29, 34],
@@ -111,11 +103,6 @@ df_profile_b = pl.DataFrame(
     }
 )
 
-lf_online = df_online.lazy()
-lf_retail = df_retail.lazy()
-lf_profile_a = df_profile_a.lazy()
-lf_profile_b = df_profile_b.lazy()
-
 ctx = pl.SQLContext(
     online=lf_online,
     retail=lf_retail,
@@ -123,7 +110,7 @@ ctx = pl.SQLContext(
     profile_b=lf_profile_b,
 )
 
-print(df_online)
+print(lf_online.collect())
 # shape: (6, 6)
 # ┌─────────┬───────────┬─────────┬─────────┬───────────┬─────────────┐
 # │ user_id ┆ user_name ┆ country ┆ channel ┆ is_active ┆ signup_date │
@@ -138,7 +125,7 @@ print(df_online)
 # │ 6       ┆ Fiona     ┆ CA      ┆ partner ┆ false     ┆ 2024-03-15  │
 # └─────────┴───────────┴─────────┴─────────┴───────────┴─────────────┘
 
-print(df_retail)
+print(lf_retail.collect())
 # shape: (6, 6)
 # ┌─────────┬───────────┬─────────┬─────────┬───────────┬─────────────┐
 # │ user_id ┆ user_name ┆ country ┆ channel ┆ is_active ┆ signup_date │
@@ -153,7 +140,7 @@ print(df_retail)
 # │ 9       ┆ Ivy       ┆ KR      ┆ store   ┆ true      ┆ 2024-05-01  │
 # └─────────┴───────────┴─────────┴─────────┴───────────┴─────────────┘
 
-print(df_profile_a)
+print(lf_profile_a.collect())
 # shape: (3, 3)
 # ┌─────────┬───────────┬─────────┐
 # │ user_id ┆ user_name ┆ country │
@@ -165,7 +152,7 @@ print(df_profile_a)
 # │ 3       ┆ Charlie   ┆ CA      │
 # └─────────┴───────────┴─────────┘
 
-print(df_profile_b)
+print(lf_profile_b.collect())
 # shape: (4, 4)
 # ┌─────────┬─────┬───────────┬─────────┐
 # │ country ┆ age ┆ user_name ┆ user_id │
@@ -189,24 +176,21 @@ Rows for Charlie, Diana, and Evan appear in both tables with the same selected
 values, so UNION keeps only one copy of each.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM online
 
-    UNION
+        UNION
 
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM retail
-    """
+        SELECT user_id, user_name, country
+        FROM retail
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: user_id 1 through 9, with duplicate 3/4/5 removed.
 # shape: (9, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -225,20 +209,6 @@ print(out_sql.sort("user_id").collect())
 # │ 9       ┆ Ivy       ┆ KR      │
 # └─────────┴───────────┴─────────┘
 
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [
-            lf_online.select("user_id", "user_name", "country"),
-            lf_retail.select("user_id", "user_name", "country"),
-        ],
-        how="vertical",
-    )
-    .unique()
-    .sort("user_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 2. UNION ALL
 # =========================================================================================
@@ -249,24 +219,21 @@ This means duplicate selected rows are preserved.
 With 6 online rows and 6 retail rows, the result has 12 rows.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM online
 
-    UNION ALL
+        UNION ALL
 
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM retail
-    """
+        SELECT user_id, user_name, country
+        FROM retail
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: 12 rows; user_id 3, 4, and 5 each appear twice.
 # shape: (12, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -288,19 +255,6 @@ print(out_sql.sort("user_id").collect())
 # │ 9       ┆ Ivy       ┆ KR      │
 # └─────────┴───────────┴─────────┘
 
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [
-            lf_online.select("user_id", "user_name", "country"),
-            lf_retail.select("user_id", "user_name", "country"),
-        ],
-        how="vertical",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. UNION ALL with a source label column
 # =========================================================================================
@@ -312,30 +266,25 @@ longer duplicate rows in the SELECT output. This is usually what you want when
 you need to remember where each row came from.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        'online' AS source_table,
-        user_id,
-        user_name,
-        country,
-        channel,
-        is_active
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            'online' AS source_table,
+            user_id, user_name, country, channel, is_active
+        FROM online
 
-    UNION ALL
+        UNION ALL
 
-    SELECT
-        'retail' AS source_table,
-        user_id,
-        user_name,
-        country,
-        channel,
-        is_active
-    FROM retail
-    """
+        SELECT
+            'retail' AS source_table,
+            user_id, user_name, country, channel, is_active
+        FROM retail
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort(["user_id", "source_table"]).collect())
 # shape: (12, 6)
 # ┌──────────────┬─────────┬───────────┬─────────┬─────────┬───────────┐
 # │ source_table ┆ user_id ┆ user_name ┆ country ┆ channel ┆ is_active │
@@ -356,33 +305,6 @@ print(out_sql.sort(["user_id", "source_table"]).collect())
 # │ retail       ┆ 9       ┆ Ivy       ┆ KR      ┆ store   ┆ true      │
 # └──────────────┴─────────┴───────────┴─────────┴─────────┴───────────┘
 
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [
-            lf_online.select(
-                pl.lit("online").alias("source_table"),
-                "user_id",
-                "user_name",
-                "country",
-                "channel",
-                "is_active",
-            ),
-            lf_retail.select(
-                pl.lit("retail").alias("source_table"),
-                "user_id",
-                "user_name",
-                "country",
-                "channel",
-                "is_active",
-            ),
-        ],
-        how="vertical",
-    )
-    .sort(["user_id", "source_table"])
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 4. INTERSECT
 # =========================================================================================
@@ -393,24 +315,21 @@ Here it finds customers whose selected values appear in both online and retail.
 Because set operations are distinct by default, each matching row appears once.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM online
 
-    INTERSECT
+        INTERSECT
 
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM retail
-    """
+        SELECT user_id, user_name, country
+        FROM retail
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: Charlie, Diana, and Evan.
 # shape: (3, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -423,27 +342,12 @@ print(out_sql.sort("user_id").collect())
 # │ 5       ┆ Evan      ┆ VN      │
 # └─────────┴───────────┴─────────┘
 
-# Native Polars equivalent: distinct left rows semi-joined with distinct right rows.
-keys = ["user_id", "user_name", "country"]
-out_native = (
-    lf_online
-    .select(keys)
-    .unique()
-    .join(
-        lf_retail.select(keys).unique(),
-        on=keys,
-        how="semi",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 5. EXCEPT
 # =========================================================================================
 '''
-EXCEPT returns rows from the first SELECT output that do not appear in the second
-SELECT output.
+EXCEPT returns rows from the first SELECT output
+that do not appear in the second SELECT output.
 
 Order matters:
     online EXCEPT retail
@@ -451,24 +355,21 @@ is not the same as:
     retail EXCEPT online
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM online
 
-    EXCEPT
+        EXCEPT
 
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM retail
-    """
+        SELECT user_id, user_name, country
+        FROM retail
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: Alice, Bob, and Fiona.
 # shape: (3, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -481,20 +382,6 @@ print(out_sql.sort("user_id").collect())
 # │ 6       ┆ Fiona     ┆ CA      │
 # └─────────┴───────────┴─────────┘
 
-# Native Polars equivalent: distinct left rows anti-joined with distinct right rows.
-out_native = (
-    lf_online
-    .select(keys)
-    .unique()
-    .join(
-        lf_retail.select(keys).unique(),
-        on=keys,
-        how="anti",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 6. Reverse EXCEPT direction
 # =========================================================================================
@@ -504,24 +391,21 @@ This example shows why EXCEPT direction matters.
 Now we keep retail customers that do not appear in online.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM retail
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM retail
 
-    EXCEPT
+        EXCEPT
 
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM online
-    """
+        SELECT user_id, user_name, country
+        FROM online
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: Gina, Henry, and Ivy.
 # shape: (3, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -533,20 +417,6 @@ print(out_sql.sort("user_id").collect())
 # │ 8       ┆ Henry     ┆ US      │
 # │ 9       ┆ Ivy       ┆ KR      │
 # └─────────┴───────────┴─────────┘
-
-# Native Polars equivalent.
-out_native = (
-    lf_retail
-    .select(keys)
-    .unique()
-    .join(
-        lf_online.select(keys).unique(),
-        on=keys,
-        how="anti",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 7. Set operations after filtering
@@ -563,28 +433,27 @@ Example:
     active retail users
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country,
-        'active' AS user_status
-    FROM online
-    WHERE is_active
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            user_id, user_name, country,
+            'active' AS user_status
+        FROM online
+        WHERE is_active
 
-    UNION
+        UNION
 
-    SELECT
-        user_id,
-        user_name,
-        country,
-        'active' AS user_status
-    FROM retail
-    WHERE is_active
-    """
+        SELECT
+            user_id, user_name, country,
+            'active' AS user_status
+        FROM retail
+        WHERE is_active
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # shape: (6, 4)
 # ┌─────────┬───────────┬─────────┬─────────────┐
 # │ user_id ┆ user_name ┆ country ┆ user_status │
@@ -598,24 +467,6 @@ print(out_sql.sort("user_id").collect())
 # │ 7       ┆ Gina      ┆ US      ┆ active      │
 # │ 9       ┆ Ivy       ┆ KR      ┆ active      │
 # └─────────┴───────────┴─────────┴─────────────┘
-
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [
-            lf_online
-            .filter(c("is_active"))
-            .select("user_id", "user_name", "country", pl.lit("active").alias("user_status")),
-            lf_retail
-            .filter(c("is_active"))
-            .select("user_id", "user_name", "country", pl.lit("active").alias("user_status")),
-        ],
-        how="vertical",
-    )
-    .unique()
-    .sort("user_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 8. UNION BY NAME
@@ -634,18 +485,25 @@ profile_b has columns:
 
 UNION BY NAME creates the union of column names.
 Rows from profile_a have null age values.
+
+---------------
+
+Works like pl.concat(how="diagonal_relaxed")
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT * FROM profile_a
+print(
+    ctx
+    .execute(
+        '''
+        SELECT * FROM profile_a
 
-    UNION BY NAME
+        UNION BY NAME
 
-    SELECT * FROM profile_b
-    """
+        SELECT * FROM profile_b
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # shape: (7, 4)
 # ┌─────────┬───────────┬─────────┬──────┐
 # │ user_id ┆ user_name ┆ country ┆ age  │
@@ -660,17 +518,6 @@ print(out_sql.sort("user_id").collect())
 # │ 4       ┆ Diana     ┆ KR      ┆ 29   │
 # │ 10      ┆ Jun       ┆ JP      ┆ 34   │
 # └─────────┴───────────┴─────────┴──────┘
-
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [lf_profile_a, lf_profile_b],
-        how="diagonal_relaxed",
-    )
-    .unique()
-    .sort("user_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 9. UNION ALL BY NAME
@@ -682,16 +529,19 @@ This is the closest SQL equivalent of a Polars diagonal concatenation when you
 want to preserve duplicates.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT * FROM profile_a
+print(
+    ctx
+    .execute(
+        '''
+        SELECT * FROM profile_a
 
-    UNION ALL BY NAME
+        UNION ALL BY NAME
 
-    SELECT * FROM profile_b
-    """
+        SELECT * FROM profile_b
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # shape: (7, 4)
 # ┌─────────┬───────────┬─────────┬──────┐
 # │ user_id ┆ user_name ┆ country ┆ age  │
@@ -706,16 +556,6 @@ print(out_sql.sort("user_id").collect())
 # │ 4       ┆ Diana     ┆ KR      ┆ 29   │
 # │ 10      ┆ Jun       ┆ JP      ┆ 34   │
 # └─────────┴───────────┴─────────┴──────┘
-
-# Native Polars equivalent.
-out_native = (
-    pl.concat(
-        [lf_profile_a, lf_profile_b],
-        how="diagonal_relaxed",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 10. Positional matching vs BY NAME matching
@@ -732,26 +572,23 @@ If two SELECT lists have the same logical columns but in a different order, eith
 For teaching, the safest pattern is to write explicit SELECT lists.
 '''
 
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM profile_a
+
+        UNION
+
+        SELECT user_id, user_name, country
+        FROM profile_b
+        '''
+    )
+    .collect()
+)
 # Explicit positional version: both branches deliberately return user_id,
 # user_name, country in the same order.
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM profile_a
-
-    UNION
-
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM profile_b
-    """
-)
-print(out_sql.sort("user_id").collect())
 # shape: (5, 3)
 # ┌─────────┬───────────┬─────────┐
 # │ user_id ┆ user_name ┆ country │
@@ -765,18 +602,6 @@ print(out_sql.sort("user_id").collect())
 # │ 10      ┆ Jun       ┆ JP      │
 # └─────────┴───────────┴─────────┘
 
-# BY NAME version: this still works even if SELECT * exposes a different column order.
-out_sql = ctx.execute(
-    """
-    SELECT * FROM profile_a
-
-    UNION BY NAME
-
-    SELECT * FROM profile_b
-    """
-)
-print(out_sql.sort("user_id").collect())
-
 # =========================================================================================
 # 11. INTERSECT BY NAME
 # =========================================================================================
@@ -788,24 +613,21 @@ To keep this example focused, both SELECT branches project the same three column
 names but in different order.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM profile_a
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM profile_a
 
-    INTERSECT BY NAME
+        INTERSECT BY NAME
 
-    SELECT
-        country,
-        user_name,
-        user_id
-    FROM profile_b
-    """
+        SELECT country, user_name, user_id
+        FROM profile_b
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: Bob and Charlie.
 # shape: (2, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -817,20 +639,6 @@ print(out_sql.sort("user_id").collect())
 # │ 3       ┆ Charlie   ┆ CA      │
 # └─────────┴───────────┴─────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_profile_a
-    .select("user_id", "user_name", "country")
-    .unique()
-    .join(
-        lf_profile_b.select("user_id", "user_name", "country").unique(),
-        on=["user_id", "user_name", "country"],
-        how="semi",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 12. EXCEPT BY NAME
 # =========================================================================================
@@ -839,24 +647,21 @@ EXCEPT BY NAME returns rows from the first result set that do not appear in the
 second result set, matching columns by name rather than by position.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        user_id,
-        user_name,
-        country
-    FROM profile_a
+print(
+    ctx
+    .execute(
+        '''
+        SELECT user_id, user_name, country
+        FROM profile_a
 
-    EXCEPT BY NAME
+        EXCEPT BY NAME
 
-    SELECT
-        country,
-        user_name,
-        user_id
-    FROM profile_b
-    """
+        SELECT country, user_name, user_id
+        FROM profile_b
+        '''
+    )
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # Expected idea: Alice.
 # shape: (1, 3)
 # ┌─────────┬───────────┬─────────┐
@@ -866,20 +671,6 @@ print(out_sql.sort("user_id").collect())
 # ╞═════════╪═══════════╪═════════╡
 # │ 1       ┆ Alice     ┆ US      │
 # └─────────┴───────────┴─────────┘
-
-# Native Polars equivalent.
-out_native = (
-    lf_profile_a
-    .select("user_id", "user_name", "country")
-    .unique()
-    .join(
-        lf_profile_b.select("user_id", "user_name", "country").unique(),
-        on=["user_id", "user_name", "country"],
-        how="anti",
-    )
-    .sort("user_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 13. Chaining after a SQL set operation
@@ -891,30 +682,23 @@ That means you can continue with native Polars methods after the SQL set
 operation. This is useful when native Polars is clearer for the next step.
 '''
 
-combined_lf = ctx.execute(
-    """
-    SELECT
-        'online' AS source_table,
-        user_id,
-        user_name,
-        country,
-        is_active
-    FROM online
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            'online' AS source_table,
+            user_id, user_name, country, is_active
+        FROM online
 
-    UNION ALL
+        UNION ALL
 
-    SELECT
-        'retail' AS source_table,
-        user_id,
-        user_name,
-        country,
-        is_active
-    FROM retail
-    """
-)
-
-out = (
-    combined_lf
+        SELECT
+            'retail' AS source_table,
+            user_id, user_name, country, is_active
+        FROM retail
+        '''
+    )
     .group_by("country")
     .agg(
         pl.len().alias("n_rows"),
@@ -922,8 +706,8 @@ out = (
         c("user_id").filter(c("is_active")).n_unique().alias("n_active_users"),
     )
     .sort("country")
+    .collect()
 )
-print(out.collect())
 
 # =========================================================================================
 # 14. pl.sql example
@@ -940,16 +724,20 @@ explicit. This example is included because pl.sql(...) is convenient in notebook
 left = lf_online.select("user_id", "user_name", "country")
 right = lf_retail.select("user_id", "user_name", "country")
 
-out_sql = pl.sql(
-    """
-    SELECT * FROM left
+print(
+    pl
+    .sql(
+        """
+        SELECT * FROM left
 
-    INTERSECT
+        INTERSECT
 
-    SELECT * FROM right
-    """
+        SELECT * FROM right
+        """
+    )
+    .sort('user_id')
+    .collect()
 )
-print(out_sql.sort("user_id").collect())
 # shape: (3, 3)
 # ┌─────────┬───────────┬─────────┐
 # │ user_id ┆ user_name ┆ country │

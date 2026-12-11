@@ -20,7 +20,6 @@ Polars SQL joins.
 '''
 
 import polars as pl
-from polars import col as c
 
 # Optional display settings for tutorial output.
 pl.Config.set_tbl_rows(30)
