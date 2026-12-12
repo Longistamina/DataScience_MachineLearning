@@ -2,26 +2,24 @@
 Polars SQL subqueries, inline views, and WITH common table expressions (CTEs).
 
 Main ideas:
-1. A subquery is a SELECT query nested inside another query.
-2. An inline view, also called a derived table, is a subquery placed in FROM.
-3. WITH common table expressions give names to intermediate query results.
-4. CTEs are usually easier to read than deeply nested inline subqueries.
-5. Inline views and CTEs are temporary query objects, not permanent Polars tables.
-6. In Polars SQL, these queries still build lazy Polars query plans.
++ A subquery is a SELECT query nested inside another query.
++ CTEs are usually easier to read than deeply nested inline subqueries.
 
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize it.
-+ SQLContext is useful when a query needs multiple named tables.
-+ The most reliable subquery patterns are:
-    - subqueries in FROM
-    - subqueries joined as derived tables
-    - WITH CTEs
-+ Predicate subqueries such as IN (SELECT ...) and scalar subqueries are useful,
-  but support can depend on the Polars version. This file shows safe rewrites
-  with CTEs and joins when appropriate.
-+ CTEs are scoped to a single SQL statement. After the query finishes, the CTE
-  name is not registered as a SQLContext table.
+1. Inline view: subquery in FROM
+2. Inline view: filter inside, aggregate outside
+3. Inline view: calculate, then filter on alias
+4. Join to a derived table
+5. Basic WITH CTE
+6. Multiple CTEs in one WITH
+7. Chained CTE pipeline
+8. CTE equivalent of a repeated inline view
+9. CTEs with LEFT JOIN lookup tables
+10. Scalar-subquery idea: use a CTE rewrite
+11. IN-subquery idea: use SEMI JOIN rewrite
+12. NOT IN / NOT EXISTS idea: use ANTI JOIN rewrite
+13. CTE scope is one SQL statement
+14. Use CTE output in later Polars chain
+15. Common mistakes
 '''
 
 import datetime as dt
@@ -54,7 +52,7 @@ The orders table has enough columns to demonstrate:
 + rewrites for IN/scalar-subquery style logic
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [
             1001, 1002, 1003, 1004, 1005,
@@ -120,8 +118,8 @@ df_orders = pl.DataFrame(
 )
 
 # Add derived numeric columns using native Polars once.
-df_orders = (
-    df_orders
+lf_orders = (
+    lf_orders
     .with_columns(
         (c("quantity") * c("unit_price")).alias("gross_amount")
     )
@@ -136,10 +134,8 @@ df_orders = (
     )
 )
 
-lf_orders = df_orders.lazy()
-
 # Customer lookup table.
-df_customers = pl.DataFrame(
+lf_customers = pl.LazyFrame(
     {
         "customer_id": [1, 2, 3, 4, 5, 6, 7, 8],
         "customer_name": ["Alice", "Bob", "Diana", "Evan", "Fiona", "Gina", "Henry", "Ivy"],
@@ -148,17 +144,13 @@ df_customers = pl.DataFrame(
     }
 )
 
-lf_customers = df_customers.lazy()
-
 # Region lookup table.
-df_regional_targets = pl.DataFrame(
+lf_regional_targets = pl.LazyFrame(
     {
         "region": ["East", "North", "South", "West"],
         "sales_target": [800.0, 1100.0, 900.0, 500.0],
     }
 )
-
-lf_regional_targets = df_regional_targets.lazy()
 
 # SQLContext for examples that need more than one table.
 ctx = pl.SQLContext(
@@ -167,7 +159,7 @@ ctx = pl.SQLContext(
     regional_targets=lf_regional_targets,
 )
 
-print(df_orders)
+print(lf_orders.collect())
 # shape: (15, 16)
 # ┌──────────┬────────────┬──────────┬────────┬──────────┬───┬───────────┬───────────┬───────────┬───────────┬───────────┐
 # │ order_id ┆ customer_i ┆ customer ┆ region ┆ product  ┆ … ┆ order_dat ┆ gross_amo ┆ discount_ ┆ net_amoun ┆ total_amo │
@@ -188,7 +180,7 @@ print(df_orders)
 # │          ┆            ┆          ┆        ┆          ┆   ┆ 8         ┆           ┆           ┆           ┆           │
 # └──────────┴────────────┴──────────┴────────┴──────────┴───┴───────────┴───────────┴───────────┴───────────┴───────────┘
 
-print(df_customers)
+print(lf_customers.collect())
 # shape: (8, 4)
 # ┌─────────────┬───────────────┬──────────┬─────────────┐
 # │ customer_id ┆ customer_name ┆ segment  ┆ signup_year │
@@ -203,7 +195,7 @@ print(df_customers)
 # │ 8           ┆ Ivy           ┆ VIP      ┆ 2024        │
 # └─────────────┴───────────────┴──────────┴─────────────┘
 
-print(df_regional_targets)
+print(lf_regional_targets.collect())
 # shape: (4, 2)
 # ┌────────┬──────────────┐
 # │ region ┆ sales_target │
@@ -233,23 +225,24 @@ The alias is important because the outer query needs a table name for the
 subquery result.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        total_sales
-    FROM (
-        SELECT
-            customer,
-            SUM(total_amount) AS total_sales
-        FROM self
-        GROUP BY customer
-    ) AS customer_sales
-    WHERE total_sales >= 300
-    ORDER BY total_sales DESC
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT customer, total_sales
+        FROM (
+            SELECT
+                customer,
+                SUM(total_amount) AS total_sales
+            FROM self
+            GROUP BY customer
+        ) AS customer_sales
+        WHERE total_sales >= 300
+        ORDER BY total_sales DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (6, 2)
 # ┌──────────┬─────────────┐
 # │ customer ┆ total_sales │
@@ -264,16 +257,6 @@ print(out_sql.collect())
 # │ Bob      ┆ 308.000     │
 # └──────────┴─────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .group_by("customer")
-    .agg(c("total_amount").sum().alias("total_sales"))
-    .filter(c("total_sales") >= 300)
-    .sort("total_sales", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 2. Inline view: filter inside, aggregate outside
 # =========================================================================================
@@ -284,24 +267,28 @@ Here the inner query keeps only paid orders. The outer query then groups those
 already-filtered rows by product.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        product,
-        COUNT(*) AS n_paid_orders,
-        SUM(total_amount) AS paid_sales
-    FROM (
+print(
+    lf_orders
+    .sql(
+        '''
         SELECT
             product,
-            total_amount
-        FROM self
-        WHERE status = 'paid'
-    ) AS paid_orders
-    GROUP BY product
-    ORDER BY paid_sales DESC
-    """
+            COUNT(*) AS n_paid_orders,
+            SUM(total_amount) AS paid_sales
+        FROM (
+            SELECT
+                product,
+                total_amount
+            FROM self
+            WHERE status = 'paid'
+        ) AS paid_orders
+        GROUP BY product
+        ORDER BY paid_sales DESC
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
+# The `WHERE status = 'paid'` in the subquery prepares the round
 # shape: (4, 3)
 # ┌──────────┬───────────────┬────────────┐
 # │ product  ┆ n_paid_orders ┆ paid_sales │
@@ -314,20 +301,6 @@ print(out_sql.collect())
 # │ Mouse    ┆ 3             ┆ 467.000    │
 # └──────────┴───────────────┴────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .select("product", "total_amount")
-    .group_by("product")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("total_amount").sum().alias("paid_sales"),
-    )
-    .sort("paid_sales", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. Inline view: calculate, then filter on alias
 # =========================================================================================
@@ -337,27 +310,24 @@ SQL usually does not let WHERE use a SELECT alias from the same query level.
 Instead, compute the alias inside a subquery, then filter on it in the outer query.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        effective_discount_rate
-    FROM (
-        SELECT
-            order_id,
-            customer,
-            product,
-            discount_amount / gross_amount AS effective_discount_rate
-        FROM self
-        WHERE gross_amount > 0
-    ) AS discounts
-    WHERE effective_discount_rate >= 0.15
-    ORDER BY effective_discount_rate DESC, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT order_id, customer, product, effective_discount_rate
+        FROM (
+            SELECT
+                order_id, customer, product,
+                discount_amount / gross_amount AS effective_discount_rate
+            FROM self
+            WHERE gross_amount > 0
+        ) AS discounts
+        WHERE effective_discount_rate >= 0.15
+        ORDER BY effective_discount_rate DESC, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (5, 4)
 # ┌──────────┬──────────┬──────────┬─────────────────────────┐
 # │ order_id ┆ customer ┆ product  ┆ effective_discount_rate │
@@ -371,21 +341,6 @@ print(out_sql.collect())
 # │ 1014     ┆ Gina     ┆ Desk     ┆ 0.150                   │
 # └──────────┴──────────┴──────────┴─────────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("gross_amount") > 0)
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        (c("discount_amount") / c("gross_amount")).alias("effective_discount_rate"),
-    )
-    .filter(c("effective_discount_rate") >= 0.15)
-    .sort(["effective_discount_rate", "order_id"], descending=[True, False])
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 4. Join to a derived table
 # =========================================================================================
@@ -395,28 +350,31 @@ A subquery in FROM can also be joined like a normal table.
 This example joins every order to a per-customer spending summary.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT
-        o.order_id,
-        o.customer,
-        o.total_amount,
-        s.customer_total_sales,
-        s.n_orders_by_customer
-    FROM orders AS o
-    INNER JOIN (
+print(
+    lf_orders
+    .sql(
+        '''
         SELECT
-            customer_id,
-            SUM(total_amount) AS customer_total_sales,
-            COUNT(*) AS n_orders_by_customer
-        FROM orders
-        GROUP BY customer_id
-    ) AS s
-        ON o.customer_id = s.customer_id
-    ORDER BY o.order_id
-    """
+            o.order_id,
+            o.customer,
+            o.total_amount,
+            s.customer_total_sales,
+            s.n_orders_by_customer
+        FROM self AS o
+        INNER JOIN (
+            SELECT
+                customer_id,
+                SUM(total_amount) AS customer_total_sales,
+                COUNT(*) AS n_orders_by_customer
+            FROM orders
+            GROUP BY customer_id
+        ) AS s
+            ON o.customer_id = s.customer_id
+        ORDER BY o.order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 5)
 # ┌──────────┬──────────┬──────────────┬──────────────────────┬──────────────────────┐
 # │ order_id ┆ customer ┆ total_amount ┆ customer_total_sales ┆ n_orders_by_customer │
@@ -430,29 +388,6 @@ print(out_sql.collect())
 # │ 1014     ┆ Gina     ┆ 692.000      ┆ 692.000              ┆ 1                    │
 # │ 1015     ┆ Henry    ┆ 214.000      ┆ 214.000              ┆ 1                    │
 # └──────────┴──────────┴──────────────┴──────────────────────┴──────────────────────┘
-
-# Native Polars equivalent.
-customer_summary = (
-    lf_orders
-    .group_by("customer_id")
-    .agg(
-        c("total_amount").sum().alias("customer_total_sales"),
-        pl.len().alias("n_orders_by_customer"),
-    )
-)
-out_native = (
-    lf_orders
-    .join(customer_summary, on="customer_id", how="inner")
-    .select(
-        "order_id",
-        "customer",
-        "total_amount",
-        "customer_total_sales",
-        "n_orders_by_customer",
-    )
-    .sort("order_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 5. Basic WITH CTE
@@ -470,27 +405,26 @@ Pattern:
 The CTE only exists inside that one SQL statement.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH paid_orders AS (
+print(
+    lf_orders
+    .sql(
+        '''
+        WITH paid_orders AS (
+            SELECT order_id, customer, product, total_amount
+            FROM self
+            WHERE status = 'paid'
+        )
         SELECT
-            order_id,
             customer,
-            product,
-            total_amount
-        FROM orders
-        WHERE status = 'paid'
+            COUNT(*) AS n_paid_orders,
+            SUM(total_amount) AS paid_sales
+        FROM paid_orders
+        GROUP BY customer
+        ORDER BY paid_sales DESC
+        '''
     )
-    SELECT
-        customer,
-        COUNT(*) AS n_paid_orders,
-        SUM(total_amount) AS paid_sales
-    FROM paid_orders
-    GROUP BY customer
-    ORDER BY paid_sales DESC
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (7, 3)
 # ┌──────────┬───────────────┬────────────┐
 # │ customer ┆ n_paid_orders ┆ paid_sales │
@@ -504,20 +438,6 @@ print(out_sql.collect())
 # │ Henry    ┆ 1             ┆ 214.000    │
 # │ Bob      ┆ 1             ┆ 144.000    │
 # └──────────┴───────────────┴────────────┘
-
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .select("order_id", "customer", "product", "total_amount")
-    .group_by("customer")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("total_amount").sum().alias("paid_sales"),
-    )
-    .sort("paid_sales", descending=True)
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 6. Multiple CTEs in one WITH
@@ -537,37 +457,40 @@ Instead:
 + keep the final join key unambiguous
 '''
 
-# out_sql = ctx.execute(
-#     """
-#     WITH
-#     paid_order_rows AS (
-#         SELECT
-#             order_id AS paid_order_id,
-#             customer_id AS paid_customer_id,
-#             total_amount AS paid_total_amount
-#         FROM orders
-#         WHERE status = 'paid'
-#     ),
-#     customer_sales AS (
-#         SELECT
-#             paid_customer_id,
-#             COUNT(*) AS n_paid_orders,
-#             SUM(paid_total_amount) AS paid_sales
-#         FROM paid_order_rows
-#         GROUP BY paid_customer_id
-#     )
-#     SELECT
-#         c.customer_name,
-#         c.segment,
-#         n_paid_orders,
-#         paid_sales
-#     FROM customer_sales
-#     INNER JOIN customers AS c
-#         ON paid_customer_id = c.customer_id
-#     ORDER BY paid_sales DESC
-#     """
-# )
-# print(out_sql.collect())
+print(
+    ctx
+    .execute(
+        '''
+        WITH
+        paid_order_rows AS (
+            SELECT
+                order_id AS paid_order_id,
+                customer_id AS paid_customer_id,
+                total_amount AS paid_total_amount
+            FROM orders
+            WHERE status = 'paid'
+        ),
+        customer_sales AS (
+            SELECT
+                paid_customer_id,
+                COUNT(*) AS n_paid_orders,
+                SUM(paid_total_amount) AS paid_sales
+            FROM paid_order_rows
+            GROUP BY paid_customer_id
+        )
+        SELECT
+            c.customer_name,
+            c.segment,
+            n_paid_orders,
+            paid_sales
+        FROM customer_sales
+        INNER JOIN customers AS c
+            ON paid_customer_id = c.customer_id
+        ORDER BY paid_sales DESC
+        '''
+    )
+    .collect()
+)
 
 # out_native = (
 #     lf_orders
@@ -611,46 +534,42 @@ This creates a readable pipeline:
 4. final SELECT
 '''
 
-# out_sql = ctx.execute(
-#     """
-#     WITH
-#     paid_orders AS (
-#         SELECT
-#             region,
-#             total_amount
-#         FROM orders
-#         WHERE status = 'paid' AND region IS NOT NULL
-#     ),
-#     region_sales AS (
-#         SELECT
-#             region,
-#             COUNT(*) AS n_paid_orders,
-#             SUM(total_amount) AS paid_sales
-#         FROM paid_orders
-#         GROUP BY region
-#     ),
-#     region_performance AS (
-#         SELECT
-#             s.region,
-#             s.n_paid_orders,
-#             s.paid_sales,
-#             t.sales_target,
-#             s.paid_sales - t.sales_target AS sales_gap
-#         FROM region_sales AS s
-#         INNER JOIN regional_targets AS t
-#             ON s.region = t.region
-#     )
-#     SELECT
-#         region,
-#         n_paid_orders,
-#         paid_sales,
-#         sales_target,
-#         sales_gap
-#     FROM region_performance
-#     ORDER BY sales_gap DESC
-#     """
-# )
-# print(out_sql.collect())
+print(
+    ctx
+    .execute(
+        '''
+        WITH
+        paid_orders AS (
+            SELECT region, total_amount
+            FROM orders
+            WHERE status = 'paid' AND region IS NOT NULL
+        ),
+        region_sales AS (
+            SELECT
+                region,
+                COUNT(*) AS n_paid_orders,
+                SUM(total_amount) AS paid_sales
+            FROM paid_orders
+            GROUP BY region
+        ),
+        region_performance AS (
+            SELECT
+                s.region,
+                s.n_paid_orders,
+                s.paid_sales,
+                t.sales_target,
+                s.paid_sales - t.sales_target AS sales_gap
+            FROM region_sales AS s
+            INNER JOIN regional_targets AS t
+                ON s.region = t.region
+        )
+        SELECT region, n_paid_orders, paid_sales, sales_target, sales_gap
+        FROM region_performance
+        ORDER BY sales_gap DESC
+        '''
+    )
+    .collect()
+)
 
 # Native Polars equivalent.
 # paid_orders = (
@@ -692,48 +611,51 @@ CTEs make the same logic easier to name and reuse in the query.
 This query finds each paid order for customers whose paid sales are at least 300.
 '''
 
-# out_sql = ctx.execute(
-#     """
-#     WITH high_value_customers AS (
-#         SELECT
-#             customer_id,
-#             SUM(total_amount) AS paid_sales
-#         FROM orders
-#         WHERE status = 'paid'
-#         GROUP BY customer_id
-#         HAVING SUM(total_amount) >= 300
-#     )
-#     SELECT
-#         o.order_id,
-#         o.customer,
-#         o.product,
-#         o.total_amount,
-#         h.paid_sales
-#     FROM orders AS o
-#     INNER JOIN high_value_customers AS h
-#         ON o.customer_id = h.customer_id
-#     WHERE o.status = 'paid'
-#     ORDER BY h.paid_sales DESC, o.order_id
-#     """
-# )
-# print(out_sql.collect())
+print(
+    ctx
+    .execute(
+        '''
+        WITH high_value_customers AS (
+            SELECT
+                customer_id,
+                SUM(total_amount) AS paid_sales
+            FROM orders
+            WHERE status = 'paid'
+            GROUP BY customer_id
+            HAVING SUM(total_amount) >= 300
+        )
+        SELECT
+            o.order_id,
+            o.customer,
+            o.product,
+            o.total_amount,
+            h.paid_sales
+        FROM orders AS o
+        INNER JOIN high_value_customers AS h
+            ON o.customer_id = h.customer_id
+        WHERE o.status = 'paid'
+        ORDER BY h.paid_sales DESC, o.order_id
+        '''
+    )
+    .collect()
+)
 
 # Native Polars equivalent.
-high_value_customers = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .group_by("customer_id")
-    .agg(c("total_amount").sum().alias("paid_sales"))
-    .filter(c("paid_sales") >= 300)
-)
-out_native = (
-    lf_orders
-    .join(high_value_customers, on="customer_id", how="inner")
-    .filter(c("status") == "paid")
-    .select("order_id", "customer", "product", "total_amount", "paid_sales")
-    .sort(["paid_sales", "order_id"], descending=[True, False])
-)
-print(out_native.collect())
+# high_value_customers = (
+#     lf_orders
+#     .filter(c("status") == "paid")
+#     .group_by("customer_id")
+#     .agg(c("total_amount").sum().alias("paid_sales"))
+#     .filter(c("paid_sales") >= 300)
+# )
+# out_native = (
+#     lf_orders
+#     .join(high_value_customers, on="customer_id", how="inner")
+#     .filter(c("status") == "paid")
+#     .select("order_id", "customer", "product", "total_amount", "paid_sales")
+#     .sort(["paid_sales", "order_id"], descending=[True, False])
+# )
+# print(out_native.collect())
 
 # =========================================================================================
 # 9. CTEs with LEFT JOIN lookup tables
@@ -745,52 +667,55 @@ Here we build paid customer sales, then left-join the full customers table. The
 left join keeps customers that have no paid orders, such as Ivy.
 '''
 
-# out_sql = ctx.execute(
-#     """
-#     WITH paid_customer_sales AS (
-#         SELECT
-#             customer_id,
-#             COUNT(*) AS n_paid_orders,
-#             SUM(total_amount) AS paid_sales
-#         FROM orders
-#         WHERE status = 'paid'
-#         GROUP BY customer_id
-#     )
-#     SELECT
-#         c.customer_id,
-#         c.customer_name,
-#         c.segment,
-#         COALESCE(s.n_paid_orders, 0) AS n_paid_orders,
-#         COALESCE(s.paid_sales, 0.0) AS paid_sales
-#     FROM customers AS c
-#     LEFT JOIN paid_customer_sales AS s
-#         ON c.customer_id = s.customer_id
-#     ORDER BY c.customer_id
-#     """
-# )
-# print(out_sql.collect())
+print(
+    ctx
+    .execute(
+        '''
+        WITH paid_customer_sales AS (
+            SELECT
+                customer_id,
+                COUNT(*) AS n_paid_orders,
+                SUM(total_amount) AS paid_sales
+            FROM orders
+            WHERE status = 'paid'
+            GROUP BY customer_id
+        )
+        SELECT
+            c.customer_id,
+            c.customer_name,
+            c.segment,
+            COALESCE(s.n_paid_orders, 0) AS n_paid_orders,
+            COALESCE(s.paid_sales, 0.0) AS paid_sales
+        FROM customers AS c
+        LEFT JOIN paid_customer_sales AS s
+            ON c.customer_id = s.customer_id
+        ORDER BY c.customer_id
+        '''
+    )
+    .collect()
+)
 
 # Native Polars equivalent.
-paid_customer_sales = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .group_by("customer_id")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("total_amount").sum().alias("paid_sales"),
-    )
-)
-out_native = (
-    lf_customers
-    .join(paid_customer_sales, on="customer_id", how="left")
-    .with_columns(
-        c("n_paid_orders").fill_null(0),
-        c("paid_sales").fill_null(0.0),
-    )
-    .select("customer_id", "customer_name", "segment", "n_paid_orders", "paid_sales")
-    .sort("customer_id")
-)
-print(out_native.collect())
+# paid_customer_sales = (
+#     lf_orders
+#     .filter(c("status") == "paid")
+#     .group_by("customer_id")
+#     .agg(
+#         pl.len().alias("n_paid_orders"),
+#         c("total_amount").sum().alias("paid_sales"),
+#     )
+# )
+# out_native = (
+#     lf_customers
+#     .join(paid_customer_sales, on="customer_id", how="left")
+#     .with_columns(
+#         c("n_paid_orders").fill_null(0),
+#         c("paid_sales").fill_null(0.0),
+#     )
+#     .select("customer_id", "customer_name", "segment", "n_paid_orders", "paid_sales")
+#     .sort("customer_id")
+# )
+# print(out_native.collect())
 
 # =========================================================================================
 # 10. Scalar-subquery idea: use a CTE rewrite
@@ -806,48 +731,28 @@ it as a one-row CTE and CROSS JOIN it into the query.
 The CTE rewrite is explicit and works well in Polars SQL.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH avg_order AS (
-        SELECT AVG(total_amount) AS avg_total_amount
-        FROM orders
+print(
+    ctx
+    .execute(
+        '''
+        WITH avg_order AS (
+            SELECT AVG(total_amount) AS avg_total_amount
+            FROM orders
+        )
+        SELECT
+            o.order_id,
+            o.customer,
+            o.product,
+            o.total_amount,
+            a.avg_total_amount
+        FROM orders AS o
+        CROSS JOIN avg_order AS a
+        WHERE o.total_amount > a.avg_total_amount
+        ORDER BY o.total_amount DESC
+        '''
     )
-    SELECT
-        o.order_id,
-        o.customer,
-        o.product,
-        o.total_amount,
-        a.avg_total_amount
-    FROM orders AS o
-    CROSS JOIN avg_order AS a
-    WHERE o.total_amount > a.avg_total_amount
-    ORDER BY o.total_amount DESC
-    """
+    .collect()
 )
-print(out_sql.collect())
-# shape: (5, 5)
-# ┌──────────┬──────────┬──────────┬──────────────┬──────────────────┐
-# │ order_id ┆ customer ┆ product  ┆ total_amount ┆ avg_total_amount │
-# │ ---      ┆ ---      ┆ ---      ┆ ---          ┆ ---              │
-# │ i64      ┆ str      ┆ str      ┆ f64          ┆ f64              │
-# ╞══════════╪══════════╪══════════╪══════════════╪══════════════════╡
-# │ 1014     ┆ Gina     ┆ Desk     ┆ 692.000      ┆ 265.083          │
-# │ 1009     ┆ Fiona    ┆ Desk     ┆ 612.000      ┆ 265.083          │
-# │ 1006     ┆ Evan     ┆ Monitor  ┆ 410.000      ┆ 265.083          │
-# │ 1008     ┆ Diana    ┆ Desk     ┆ 372.000      ┆ 265.083          │
-# │ 1004     ┆ Diana    ┆ Keyboard ┆ 349.500      ┆ 265.083          │
-# └──────────┴──────────┴──────────┴──────────────┴──────────────────┘
-
-# Native Polars equivalent.
-avg_order = lf_orders.select(c("total_amount").mean().alias("avg_total_amount"))
-out_native = (
-    lf_orders
-    .join(avg_order, how="cross")
-    .filter(c("total_amount") > c("avg_total_amount"))
-    .select("order_id", "customer", "product", "total_amount", "avg_total_amount")
-    .sort("total_amount", descending=True)
-)
-print(out_native.collect())
 # shape: (5, 5)
 # ┌──────────┬──────────┬──────────┬──────────────┬──────────────────┐
 # │ order_id ┆ customer ┆ product  ┆ total_amount ┆ avg_total_amount │
@@ -874,25 +779,28 @@ and use a SEMI JOIN. A SEMI JOIN keeps rows from the left table that have a matc
 on the right table, without adding right-table columns.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH vip_customers AS (
-        SELECT customer_id
-        FROM customers
-        WHERE segment = 'VIP'
+print(
+    ctx
+    .execute(
+        '''
+        WITH vip_customers AS (
+            SELECT customer_id
+            FROM customers
+            WHERE segment = 'VIP'
+        )
+        SELECT
+            o.order_id,
+            o.customer,
+            o.product,
+            o.total_amount
+        FROM orders AS o
+        SEMI JOIN vip_customers AS v
+            ON o.customer_id = v.customer_id
+        ORDER BY o.order_id
+        '''
     )
-    SELECT
-        o.order_id,
-        o.customer,
-        o.product,
-        o.total_amount
-    FROM orders AS o
-    SEMI JOIN vip_customers AS v
-        ON o.customer_id = v.customer_id
-    ORDER BY o.order_id
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (7, 4)
 # ┌──────────┬──────────┬──────────┬──────────────┐
 # │ order_id ┆ customer ┆ product  ┆ total_amount │
@@ -907,16 +815,6 @@ print(out_sql.collect())
 # │ 1014     ┆ Gina     ┆ Desk     ┆ 692.000      │
 # └──────────┴──────────┴──────────┴──────────────┘
 
-# Native Polars equivalent.
-vip_customers = lf_customers.filter(c("segment") == "VIP").select("customer_id")
-out_native = (
-    lf_orders
-    .join(vip_customers, on="customer_id", how="semi")
-    .select("order_id", "customer", "product", "total_amount")
-    .sort("order_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 12. NOT IN / NOT EXISTS idea: use ANTI JOIN rewrite
 # =========================================================================================
@@ -926,24 +824,27 @@ ANTI JOIN is the natural Polars SQL rewrite for NOT IN / NOT EXISTS style logic.
 This example returns customers who have no paid orders.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH paid_customer_ids AS (
-        SELECT DISTINCT customer_id
-        FROM orders
-        WHERE status = 'paid'
+print(
+    ctx
+    .execute(
+        '''
+        WITH paid_customer_ids AS (
+            SELECT DISTINCT customer_id
+            FROM orders
+            WHERE status = 'paid'
+        )
+        SELECT
+            c.customer_id,
+            c.customer_name,
+            c.segment
+        FROM customers AS c
+        ANTI JOIN paid_customer_ids AS p
+            ON c.customer_id = p.customer_id
+        ORDER BY c.customer_id
+        '''
     )
-    SELECT
-        c.customer_id,
-        c.customer_name,
-        c.segment
-    FROM customers AS c
-    ANTI JOIN paid_customer_ids AS p
-        ON c.customer_id = p.customer_id
-    ORDER BY c.customer_id
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 3)
 # ┌─────────────┬───────────────┬─────────┐
 # │ customer_id ┆ customer_name ┆ segment │
@@ -952,21 +853,6 @@ print(out_sql.collect())
 # ╞═════════════╪═══════════════╪═════════╡
 # │ 8           ┆ Ivy           ┆ VIP     │
 # └─────────────┴───────────────┴─────────┘
-
-# Native Polars equivalent.
-paid_customer_ids = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .select("customer_id")
-    .unique()
-)
-out_native = (
-    lf_customers
-    .join(paid_customer_ids, on="customer_id", how="anti")
-    .select("customer_id", "customer_name", "segment")
-    .sort("customer_id")
-)
-print(out_native.collect())
 
 # =========================================================================================
 # 13. CTE scope is one SQL statement
@@ -979,18 +865,21 @@ statement. But after the statement finishes, ctx.tables() will not include
 paid_orders.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH paid_orders AS (
-        SELECT *
-        FROM orders
-        WHERE status = 'paid'
+print(
+    ctx
+    .execute(
+        '''
+        WITH paid_orders AS (
+            SELECT *
+            FROM orders
+            WHERE status = 'paid'
+        )
+        SELECT COUNT(*) AS n_paid_orders
+        FROM paid_orders
+        '''
     )
-    SELECT COUNT(*) AS n_paid_orders
-    FROM paid_orders
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (1, 1)
 # ┌───────────────┐
 # │ n_paid_orders │
@@ -1014,29 +903,26 @@ This means you can write a complex SQL query with CTEs, then continue with nativ
 Polars operations before collecting.
 '''
 
-out_sql = ctx.execute(
-    """
-    WITH customer_sales AS (
+print(
+    ctx.execute(
+        """
+        WITH customer_sales AS (
+            SELECT
+                customer_id,
+                SUM(total_amount) AS total_sales
+            FROM orders
+            GROUP BY customer_id
+        )
         SELECT
-            customer_id,
-            SUM(total_amount) AS total_sales
-        FROM orders
-        GROUP BY customer_id
+            c.customer_name,
+            c.segment,
+            s.total_sales
+        FROM customer_sales AS s
+        INNER JOIN customers AS c
+            ON s.customer_id = c.customer_id
+        """
     )
-    SELECT
-        c.customer_name,
-        c.segment,
-        s.total_sales
-    FROM customer_sales AS s
-    INNER JOIN customers AS c
-        ON s.customer_id = c.customer_id
-    """
-)
-
-# Continue with native Polars after SQL.
-out_polars_chain = (
-    out_sql
-    .with_columns(
+    .with_columns( # continue with native polars
         pl.when(c("total_sales") >= 600)
         .then(pl.lit("large"))
         .when(c("total_sales") >= 300)
@@ -1045,8 +931,21 @@ out_polars_chain = (
         .alias("sales_size")
     )
     .sort("total_sales", descending=True)
+    .collect()
 )
-print(out_polars_chain.collect())
+# shape: (7, 4)
+# ┌───────────────┬──────────┬─────────────┬────────────┐
+# │ customer_name ┆ segment  ┆ total_sales ┆ sales_size │
+# │ ---           ┆ ---      ┆ ---         ┆ ---        │
+# │ str           ┆ str      ┆ f64         ┆ str        │
+# ╞═══════════════╪══════════╪═════════════╪════════════╡
+# │ Fiona         ┆ Standard ┆ 845.000     ┆ large      │
+# │ Diana         ┆ VIP      ┆ 721.500     ┆ large      │
+# │ Gina          ┆ VIP      ┆ 692.000     ┆ large      │
+# │ …             ┆ …        ┆ …           ┆ …          │
+# │ Bob           ┆ Standard ┆ 308.000     ┆ medium     │
+# │ Henry         ┆ Standard ┆ 214.000     ┆ small      │
+# └───────────────┴──────────┴─────────────┴────────────┘
 
 # =========================================================================================
 # 15. Common mistakes
