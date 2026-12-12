@@ -77,7 +77,7 @@ print(s_conditional.to_list())
 # Approach 2: Using pl.when() inside a DataFrame/select context (more idiomatic for complex logic)
 s_old = pl.Series("my_series", [10, 20, 30, 40, 50])
 s_conditional = pl.select(
-    pl.when(pl.lit(s_old) > 25).then(999).otherwise(pl.lit(s_old))
+    pl.when(s_old > 25).then(999).otherwise(s_old)
 ).to_series()
 print(s_conditional.to_list())
 # [10, 20, 999, 999, 999]

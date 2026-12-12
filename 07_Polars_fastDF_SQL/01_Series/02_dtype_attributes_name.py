@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 
 # =========================================================================================
-# 1. Series.dtype 
+# 1. Series.dtype
 # =========================================================================================
 '''Dtype is the data type of the Series, which can be checked using the .dtype attribute.'''
 
