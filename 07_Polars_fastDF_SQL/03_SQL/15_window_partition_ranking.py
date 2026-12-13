@@ -1,37 +1,25 @@
 '''
 Polars SQL window functions, ranking functions, named WINDOW clauses, and QUALIFY.
 
-Main ideas:
-1. Window functions compute values across related rows without reducing the
-   result to one row per group.
-2. OVER (...) defines the window.
-3. PARTITION BY defines groups inside the window.
-4. ORDER BY defines row order inside each partition.
-5. Aggregate functions such as SUM, AVG, MIN, MAX, and COUNT can be used as
-   window functions.
-6. ROW_NUMBER gives a unique sequential number inside a partition.
-7. RANK gives tied rows the same rank and leaves gaps after ties.
-8. DENSE_RANK gives tied rows the same rank but does not leave gaps.
-9. LAG and LEAD access previous and next rows inside an ordered partition.
-10. FIRST_VALUE and LAST_VALUE return first/last values inside an ordered frame.
-11. WINDOW lets you define a named window once and reuse it.
-12. QUALIFY filters rows after window expressions are evaluated.
+Window functions compute values across related rows without reducing the result to one row per group.
+OVER (...) defines the window.
+PARTITION BY defines groups inside the window.
+ORDER BY defines row order inside each partition.
 
-Important Polars SQL notes:
-+ Frame-level .sql(...) registers the frame as the SQL table named self.
-+ LazyFrame.sql(...) returns a LazyFrame, so call .collect() to materialize it.
-+ Window functions preserve row-level shape, unlike GROUP BY aggregation.
-+ Use ORDER BY in the outer query when deterministic final row order matters.
-+ RANK and DENSE_RANK require OVER with ORDER BY in the window specification.
-+ Polars defaults to ROWS framing semantics for SQL window functions when an
-  explicit frame is omitted, specifically:
-      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-  This can differ from some database engines that default to RANGE semantics.
-+ QUALIFY is like WHERE for window results. WHERE filters input rows before
-  windows are evaluated; QUALIFY filters rows after window values exist.
-+ This file focuses on functions documented in Polars SQL:
-      ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD,
-      FIRST_VALUE, LAST_VALUE, and aggregate functions with OVER.
+1. Window vs GROUP BY mental model
+2. PARTITION BY one or more keys
+3. ORDER BY inside OVER: running totals
+4. ROW_NUMBER()
+5. RANK() and DENSE_RANK()
+6. QUALIFY: top N rows per group
+7. Named WINDOW clauses
+8. LAG() and LEAD(): previous/next rows
+9. FIRST_VALUE() and LAST_VALUE()
+10. Explicit ROWS frames
+11. Whole-table windows
+12. WHERE vs QUALIFY
+13. SQLContext example
+14. Common mistakes
 '''
 
 import datetime as dt
@@ -62,7 +50,7 @@ We derive gross_amount, discount_amount, net_amount, and total_amount using nati
 Polars once, then use SQL window functions to analyze those columns.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [
             1001, 1002, 1003, 1004, 1005,
@@ -127,8 +115,8 @@ df_orders = pl.DataFrame(
     }
 )
 
-df_orders = (
-    df_orders
+lf_orders = (
+    lf_orders
     .with_columns(
         (c("quantity") * c("unit_price")).alias("gross_amount")
     )
@@ -143,9 +131,7 @@ df_orders = (
     )
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (15, 16)
 # ┌─────────┬─────────┬─────────┬────────┬─────────┬─────────┬───┬─────────┬─────────┬────────┬────────┬────────┬────────┐
 # │ order_i ┆ custome ┆ custome ┆ region ┆ product ┆ quantit ┆ … ┆ priorit ┆ order_d ┆ gross_ ┆ discou ┆ net_am ┆ total_ │
@@ -188,21 +174,21 @@ Here each order row keeps its own order_id/product/amount, while customer_total
 and customer_avg_order are computed over all orders for that customer.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        product,
-        total_amount,
-        SUM(total_amount) OVER (PARTITION BY customer_id) AS customer_total,
-        AVG(total_amount) OVER (PARTITION BY customer_id) AS customer_avg_order,
-        COUNT(*) OVER (PARTITION BY customer_id) AS customer_n_orders
-    FROM self
-    ORDER BY customer_id, order_date
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id, customer, product, total_amount,
+            SUM(total_amount) OVER (PARTITION BY customer_id) AS customer_total,
+            AVG(total_amount) OVER (PARTITION BY customer_id) AS customer_avg_order,
+            COUNT(*) OVER (PARTITION BY customer_id) AS customer_n_orders
+        FROM self
+        ORDER BY customer_id, order_date
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 7)
 # ┌──────────┬──────────┬──────────┬──────────────┬────────────────┬────────────────────┬───────────────────┐
 # │ order_id ┆ customer ┆ product  ┆ total_amount ┆ customer_total ┆ customer_avg_order ┆ customer_n_orders │
@@ -222,27 +208,6 @@ print(out_sql.collect())
 # │ 1015     ┆ Henry    ┆ Mouse    ┆ 214.000      ┆ 214.000        ┆ 214.000            ┆ 1                 │
 # └──────────┴──────────┴──────────┴──────────────┴────────────────┴────────────────────┴───────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .with_columns(
-        c("total_amount").sum().over("customer_id").alias("customer_total"),
-        c("total_amount").mean().over("customer_id").alias("customer_avg_order"),
-        c("order_id").count().over("customer_id").alias("customer_n_orders"),
-    )
-    .select(
-        "order_id",
-        "customer",
-        "product",
-        "total_amount",
-        "customer_total",
-        "customer_avg_order",
-        "customer_n_orders",
-    )
-    .sort("customer_id", "order_date")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 2. PARTITION BY one or more keys
 # =========================================================================================
@@ -256,21 +221,21 @@ This example computes both:
 The original rows are preserved.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        region,
-        product,
-        total_amount,
-        SUM(total_amount) OVER (PARTITION BY region) AS region_sales,
-        AVG(total_amount) OVER (PARTITION BY region) AS region_avg_order,
-        SUM(total_amount) OVER (PARTITION BY region, product) AS region_product_sales
-    FROM self
-    ORDER BY region, product, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id, region, product, total_amount,
+            SUM(total_amount) OVER (PARTITION BY region) AS region_sales,
+            AVG(total_amount) OVER (PARTITION BY region) AS region_avg_order,
+            SUM(total_amount) OVER (PARTITION BY region, product) AS region_product_sales
+        FROM self
+        ORDER BY region, product, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 7)
 # ┌──────────┬────────┬──────────┬──────────────┬──────────────┬──────────────────┬──────────────────────┐
 # │ order_id ┆ region ┆ product  ┆ total_amount ┆ region_sales ┆ region_avg_order ┆ region_product_sales │
@@ -290,27 +255,6 @@ print(out_sql.collect())
 # │ 1005     ┆ West   ┆ Mouse    ┆ 144.000      ┆ 308.000      ┆ 102.667          ┆ 183.000              │
 # └──────────┴────────┴──────────┴──────────────┴──────────────┴──────────────────┴──────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .with_columns(
-        c("total_amount").sum().over("region").alias("region_sales"),
-        c("total_amount").mean().over("region").alias("region_avg_order"),
-        c("total_amount").sum().over("region", "product").alias("region_product_sales"),
-    )
-    .select(
-        "order_id",
-        "region",
-        "product",
-        "total_amount",
-        "region_sales",
-        "region_avg_order",
-        "region_product_sales",
-    )
-    .sort("region", "product", "order_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 3. ORDER BY inside OVER: running totals
 # =========================================================================================
@@ -323,28 +267,28 @@ The explicit ROWS frame makes the intended cumulative calculation clear:
     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        SUM(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS customer_running_total,
-        COUNT(*) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS customer_order_number
-    FROM self
-    ORDER BY customer_id, order_date, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            SUM(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS customer_running_total,
+            COUNT(*) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS customer_order_number
+        FROM self
+        ORDER BY customer_id, order_date, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 6)
 # ┌──────────┬──────────┬────────────┬──────────────┬────────────────────────┬───────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ customer_running_total ┆ customer_order_number │
@@ -364,26 +308,6 @@ print(out_sql.collect())
 # │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ 214.000      ┆ 214.000                ┆ 1                     │
 # └──────────┴──────────┴────────────┴──────────────┴────────────────────────┴───────────────────────┘
 
-# Native Polars equivalent.
-# Sort first so the cumulative operation follows the desired order inside each customer.
-out_native = (
-    lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("total_amount").cum_sum().over("customer_id").alias("customer_running_total"),
-        c("order_id").cum_count().over("customer_id").alias("customer_order_number"),
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "customer_running_total",
-        "customer_order_number",
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 4. ROW_NUMBER()
 # =========================================================================================
@@ -396,67 +320,26 @@ It is useful for:
 + deterministic tie-breaking when ORDER BY contains enough columns
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        ROW_NUMBER() OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-        ) AS order_number_by_customer,
-        ROW_NUMBER() OVER (
-            PARTITION BY customer_id
-            ORDER BY (0 - total_amount), order_id
-        ) AS value_rank_by_customer
-    FROM self
-    ORDER BY customer_id, order_date, order_id
-    """
-)
-print(out_sql.collect())
-# shape: (15, 6)
-# ┌──────────┬──────────┬────────────┬──────────────┬──────────────────────────┬────────────────────────┐
-# │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ order_number_by_customer ┆ value_rank_by_customer │
-# │ ---      ┆ ---      ┆ ---        ┆ ---          ┆ ---                      ┆ ---                    │
-# │ str      ┆ i64      ┆ date       ┆ f64          ┆ u32                      ┆ u32                    │
-# ╞══════════╪══════════╪════════════╪══════════════╪══════════════════════════╪════════════════════════╡
-# │ Alice    ┆ 1001     ┆ 2024-01-03 ┆ 221.000      ┆ 1                        ┆ 1                      │
-# │ Alice    ┆ 1003     ┆ 2024-02-10 ┆ 220.500      ┆ 2                        ┆ 2                      │
-# │ Alice    ┆ 1007     ┆ 2024-03-20 ┆ 170.250      ┆ 3                        ┆ 3                      │
-# │ Alice    ┆ 1012     ┆ 2024-05-15 ┆ 65.000       ┆ 4                        ┆ 4                      │
-# │ Bob      ┆ 1002     ┆ 2024-01-05 ┆ 39.000       ┆ 1                        ┆ 3                      │
-# │ …        ┆ …        ┆ …          ┆ …            ┆ …                        ┆ …                      │
-# │ Evan     ┆ 1011     ┆ 2024-05-01 ┆ 109.000      ┆ 2                        ┆ 2                      │
-# │ Fiona    ┆ 1009     ┆ 2024-04-10 ┆ 612.000      ┆ 1                        ┆ 1                      │
-# │ Fiona    ┆ 1013     ┆ 2024-05-20 ┆ 233.000      ┆ 2                        ┆ 2                      │
-# │ Gina     ┆ 1014     ┆ 2024-06-03 ┆ 692.000      ┆ 1                        ┆ 1                      │
-# │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ 214.000      ┆ 1                        ┆ 1                      │
-# └──────────┴──────────┴────────────┴──────────────┴──────────────────────────┴────────────────────────┘
-
-# Native Polars equivalent.
-out_native = (
+print(
     lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("order_id").cum_count().over("customer_id").alias("order_number_by_customer")
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            ROW_NUMBER() OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+            ) AS order_number_by_customer,
+            ROW_NUMBER() OVER (
+                PARTITION BY customer_id
+                ORDER BY (0 - total_amount), order_id
+            ) AS value_rank_by_customer
+        FROM self
+        ORDER BY customer_id, order_date, order_id
+        '''
     )
-    .sort("customer_id", "total_amount", "order_id", descending=[False, True, False])
-    .with_columns(
-        c("order_id").cum_count().over("customer_id").alias("value_rank_by_customer")
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "order_number_by_customer",
-        "value_rank_by_customer",
-    )
-    .sort("customer", "order_date", "order_id")
+    .collect()
 )
-print(out_native.collect())
 # shape: (15, 6)
 # ┌──────────┬──────────┬────────────┬──────────────┬──────────────────────────┬────────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ order_number_by_customer ┆ value_rank_by_customer │
@@ -490,26 +373,26 @@ The Mouse product has repeated or close values that make ranking behavior easier
 to inspect in the output.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        product,
-        order_id,
-        customer,
-        total_amount,
-        RANK() OVER (
-            PARTITION BY product
-            ORDER BY total_amount DESC
-        ) AS product_rank,
-        DENSE_RANK() OVER (
-            PARTITION BY product
-            ORDER BY total_amount DESC
-        ) AS product_dense_rank
-    FROM self
-    ORDER BY product, total_amount DESC, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            product, order_id, customer, total_amount,
+            RANK() OVER (
+                PARTITION BY product
+                ORDER BY total_amount DESC
+            ) AS product_rank,
+            DENSE_RANK() OVER (
+                PARTITION BY product
+                ORDER BY total_amount DESC
+            ) AS product_dense_rank
+        FROM self
+        ORDER BY product, total_amount DESC, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 6)
 # ┌──────────┬──────────┬──────────┬──────────────┬──────────────┬────────────────────┐
 # │ product  ┆ order_id ┆ customer ┆ total_amount ┆ product_rank ┆ product_dense_rank │
@@ -529,25 +412,6 @@ print(out_sql.collect())
 # │ Mouse    ┆ 1002     ┆ Bob      ┆ 39.000       ┆ 5            ┆ 5                  │
 # └──────────┴──────────┴──────────┴──────────────┴──────────────┴────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .with_columns(
-        c("total_amount").rank(method="min", descending=True).over("product").alias("product_rank"),
-        c("total_amount").rank(method="dense", descending=True).over("product").alias("product_dense_rank"),
-    )
-    .select(
-        "product",
-        "order_id",
-        "customer",
-        "total_amount",
-        "product_rank",
-        "product_dense_rank",
-    )
-    .sort("product", "total_amount", "order_id", descending=[False, True, False])
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 6. QUALIFY: top N rows per group
 # =========================================================================================
@@ -561,37 +425,40 @@ Example:
     Keep the top 2 order values for each customer.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        product,
-        total_amount
-    FROM self
-    WINDOW value_window AS (
-        PARTITION BY customer_id
-        ORDER BY (0 - total_amount), order_id
-    )
-    QUALIFY ROW_NUMBER() OVER value_window <= 2
-    ORDER BY customer, (0 - total_amount), order_id
-    """
-)
-print(out_sql.collect())
-
-# Native Polars equivalent.
-out_native = (
+print(
     lf_orders
-    .sort("customer_id", "total_amount", "order_id", descending=[False, True, False])
-    .with_columns(
-        c("order_id").cum_count().over("customer_id").alias("value_row_number")
+    .sql(
+        '''
+        SELECT customer, order_id, order_date, product, total_amount
+        FROM self
+        WINDOW value_window AS (
+            PARTITION BY customer_id
+            ORDER BY (0 - total_amount), order_id
+        )
+        QUALIFY ROW_NUMBER() OVER value_window <= 2
+        ORDER BY customer, (0 - total_amount), order_id
+        '''
     )
-    .filter(c("value_row_number") <= 2)
-    .select("customer", "order_id", "order_date", "product", "total_amount")
-    .sort("customer", "total_amount", "order_id", descending=[False, True, False])
+    .collect()
 )
-print(out_native.collect())
+# shape: (12, 5)
+# ┌──────────┬──────────┬────────────┬──────────┬──────────────┐
+# │ customer ┆ order_id ┆ order_date ┆ product  ┆ total_amount │
+# │ ---      ┆ ---      ┆ ---        ┆ ---      ┆ ---          │
+# │ str      ┆ i64      ┆ date       ┆ str      ┆ f64          │
+# ╞══════════╪══════════╪════════════╪══════════╪══════════════╡
+# │ Alice    ┆ 1001     ┆ 2024-01-03 ┆ Keyboard ┆ 221.000      │
+# │ Alice    ┆ 1003     ┆ 2024-02-10 ┆ Monitor  ┆ 220.500      │
+# │ Bob      ┆ 1005     ┆ 2024-03-01 ┆ Mouse    ┆ 144.000      │
+# │ Bob      ┆ 1010     ┆ 2024-04-12 ┆ Keyboard ┆ 125.000      │
+# │ Diana    ┆ 1008     ┆ 2024-04-04 ┆ Desk     ┆ 372.000      │
+# │ …        ┆ …        ┆ …          ┆ …        ┆ …            │
+# │ Evan     ┆ 1011     ┆ 2024-05-01 ┆ Mouse    ┆ 109.000      │
+# │ Fiona    ┆ 1009     ┆ 2024-04-10 ┆ Desk     ┆ 612.000      │
+# │ Fiona    ┆ 1013     ┆ 2024-05-20 ┆ Monitor  ┆ 233.000      │
+# │ Gina     ┆ 1014     ┆ 2024-06-03 ┆ Desk     ┆ 692.000      │
+# │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ Mouse    ┆ 214.000      │
+# └──────────┴──────────┴────────────┴──────────┴──────────────┘
 
 # =========================================================================================
 # 7. Named WINDOW clauses
@@ -602,30 +469,30 @@ The WINDOW clause lets you define a named window once and reuse it.
 This avoids repeating the same PARTITION BY / ORDER BY specification many times.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        SUM(total_amount) OVER customer_time AS running_total,
-        AVG(total_amount) OVER customer_all AS customer_avg,
-        COUNT(*) OVER customer_all AS customer_order_count
-    FROM self
-    WINDOW
-        customer_time AS (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ),
-        customer_all AS (
-            PARTITION BY customer_id
-        )
-    ORDER BY customer_id, order_date, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            SUM(total_amount) OVER customer_time AS running_total,
+            AVG(total_amount) OVER customer_all AS customer_avg,
+            COUNT(*) OVER customer_all AS customer_order_count
+        FROM self
+        WINDOW
+            customer_time AS (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ),
+            customer_all AS (
+                PARTITION BY customer_id
+            )
+        ORDER BY customer_id, order_date, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 7)
 # ┌──────────┬──────────┬────────────┬──────────────┬───────────────┬──────────────┬──────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ running_total ┆ customer_avg ┆ customer_order_count │
@@ -645,27 +512,6 @@ print(out_sql.collect())
 # │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ 214.000      ┆ 214.000       ┆ 214.000      ┆ 1                    │
 # └──────────┴──────────┴────────────┴──────────────┴───────────────┴──────────────┴──────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("total_amount").cum_sum().over("customer_id").alias("running_total"),
-        c("total_amount").mean().over("customer_id").alias("customer_avg"),
-        c("order_id").count().over("customer_id").alias("customer_order_count"),
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "running_total",
-        "customer_avg",
-        "customer_order_count",
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 8. LAG() and LEAD(): previous/next rows
 # =========================================================================================
@@ -676,30 +522,30 @@ LEAD returns a value from a following row in the ordered partition.
 If the requested row does not exist, the result is null.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        LAG(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-        ) AS previous_order_amount,
-        LEAD(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-        ) AS next_order_amount,
-        total_amount - LAG(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-        ) AS change_from_previous
-    FROM self
-    ORDER BY customer_id, order_date, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            LAG(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+            ) AS previous_order_amount,
+            LEAD(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+            ) AS next_order_amount,
+            total_amount - LAG(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+            ) AS change_from_previous
+        FROM self
+        ORDER BY customer_id, order_date, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 7)
 # ┌──────────┬──────────┬────────────┬──────────────┬───────────────────────┬───────────────────┬──────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ previous_order_amount ┆ next_order_amount ┆ change_from_previous │
@@ -720,27 +566,27 @@ print(out_sql.collect())
 # └──────────┴──────────┴────────────┴──────────────┴───────────────────────┴───────────────────┴──────────────────────┘
 
 # Native Polars equivalent.
-out_native = (
-    lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("total_amount").shift(1).over("customer_id").alias("previous_order_amount"),
-        c("total_amount").shift(-1).over("customer_id").alias("next_order_amount"),
-    )
-    .with_columns(
-        (c("total_amount") - c("previous_order_amount")).alias("change_from_previous")
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "previous_order_amount",
-        "next_order_amount",
-        "change_from_previous",
-    )
-)
-print(out_native.collect())
+# out_native = (
+#     lf_orders
+#     .sort("customer_id", "order_date", "order_id")
+#     .with_columns(
+#         c("total_amount").shift(1).over("customer_id").alias("previous_order_amount"),
+#         c("total_amount").shift(-1).over("customer_id").alias("next_order_amount"),
+#     )
+#     .with_columns(
+#         (c("total_amount") - c("previous_order_amount")).alias("change_from_previous")
+#     )
+#     .select(
+#         "customer",
+#         "order_id",
+#         "order_date",
+#         "total_amount",
+#         "previous_order_amount",
+#         "next_order_amount",
+#         "change_from_previous",
+#     )
+# )
+# print(out_native.collect())
 
 # =========================================================================================
 # 9. FIRST_VALUE() and LAST_VALUE()
@@ -755,33 +601,33 @@ To get the final value across the whole partition, use an explicit frame ending
 at UNBOUNDED FOLLOWING.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        FIRST_VALUE(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS first_amount_so_far,
-        LAST_VALUE(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS last_amount_so_far,
-        LAST_VALUE(total_amount) OVER (
-            PARTITION BY customer_id
-            ORDER BY order_date, order_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-        ) AS final_amount_for_customer
-    FROM self
-    ORDER BY customer_id, order_date, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            FIRST_VALUE(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS first_amount_so_far,
+            LAST_VALUE(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS last_amount_so_far,
+            LAST_VALUE(total_amount) OVER (
+                PARTITION BY customer_id
+                ORDER BY order_date, order_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+            ) AS final_amount_for_customer
+        FROM self
+        ORDER BY customer_id, order_date, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 7)
 # ┌──────────┬──────────┬────────────┬──────────────┬─────────────────────┬────────────────────┬─────────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ first_amount_so_far ┆ last_amount_so_far ┆ final_amount_for_custom │
@@ -802,28 +648,6 @@ print(out_sql.collect())
 # │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ 214.000      ┆ 214.000             ┆ 214.000            ┆ 214.000                 │
 # └──────────┴──────────┴────────────┴──────────────┴─────────────────────┴────────────────────┴─────────────────────────┘
 
-# Native Polars equivalent.
-# For the final amount in a partition, sort first and use last().over(...).
-out_native = (
-    lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("total_amount").first().over("customer_id").alias("first_amount_for_customer"),
-        c("total_amount").last().over("customer_id").alias("final_amount_for_customer"),
-        c("total_amount").alias("last_amount_so_far"),
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "first_amount_for_customer",
-        "last_amount_so_far",
-        "final_amount_for_customer",
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 10. Explicit ROWS frames
 # =========================================================================================
@@ -835,26 +659,26 @@ This example computes a 2-row moving sum per customer:
 + one previous order from the same customer
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer,
-        order_id,
-        order_date,
-        total_amount,
-        total_amount
-            + COALESCE(
-                LAG(total_amount) OVER (
-                    PARTITION BY customer_id
-                    ORDER BY order_date, order_id
-                ),
-                0
-            ) AS current_plus_previous_amount
-    FROM self
-    ORDER BY customer_id, order_date, order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            customer, order_id, order_date, total_amount,
+            total_amount
+                + COALESCE(
+                    LAG(total_amount) OVER (
+                        PARTITION BY customer_id
+                        ORDER BY order_date, order_id
+                    ),
+                    0
+                ) AS current_plus_previous_amount
+        FROM self
+        ORDER BY customer_id, order_date, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 5)
 # ┌──────────┬──────────┬────────────┬──────────────┬──────────────────────────────┐
 # │ customer ┆ order_id ┆ order_date ┆ total_amount ┆ current_plus_previous_amount │
@@ -874,23 +698,6 @@ print(out_sql.collect())
 # │ Henry    ┆ 1015     ┆ 2024-06-08 ┆ 214.000      ┆ 214.000                      │
 # └──────────┴──────────┴────────────┴──────────────┴──────────────────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .sort("customer_id", "order_date", "order_id")
-    .with_columns(
-        c("total_amount").rolling_sum(window_size=2, min_samples=1).over("customer_id").alias("current_plus_previous_amount")
-    )
-    .select(
-        "customer",
-        "order_id",
-        "order_date",
-        "total_amount",
-        "current_plus_previous_amount",
-    )
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 11. Whole-table windows
 # =========================================================================================
@@ -901,22 +708,22 @@ This is useful for percentages of total, global counts, and comparing each row
 to the whole table average.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        order_id,
-        customer,
-        region,
-        total_amount,
-        COUNT(*) OVER () AS n_all_orders,
-        SUM(total_amount) OVER () AS all_sales,
-        total_amount / SUM(total_amount) OVER () AS share_of_all_sales,
-        AVG(total_amount) OVER () AS global_avg_order
-    FROM self
-    ORDER BY order_id
-    """
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT
+            order_id, customer, region, total_amount,
+            COUNT(*) OVER () AS n_all_orders,
+            SUM(total_amount) OVER () AS all_sales,
+            total_amount / SUM(total_amount) OVER () AS share_of_all_sales,
+            AVG(total_amount) OVER () AS global_avg_order
+        FROM self
+        ORDER BY order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (15, 8)
 # ┌──────────┬──────────┬────────┬──────────────┬──────────────┬───────────┬────────────────────┬──────────────────┐
 # │ order_id ┆ customer ┆ region ┆ total_amount ┆ n_all_orders ┆ all_sales ┆ share_of_all_sales ┆ global_avg_order │
@@ -936,31 +743,6 @@ print(out_sql.collect())
 # │ 1015     ┆ Henry    ┆ East   ┆ 214.000      ┆ 15           ┆ 3976.250  ┆ 0.054              ┆ 265.083          │
 # └──────────┴──────────┴────────┴──────────────┴──────────────┴───────────┴────────────────────┴──────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .with_columns(
-        pl.len().over().alias("n_all_orders"),
-        c("total_amount").sum().over().alias("all_sales"),
-        c("total_amount").mean().over().alias("global_avg_order"),
-    )
-    .with_columns(
-        (c("total_amount") / c("all_sales")).alias("share_of_all_sales")
-    )
-    .select(
-        "order_id",
-        "customer",
-        "region",
-        "total_amount",
-        "n_all_orders",
-        "all_sales",
-        "share_of_all_sales",
-        "global_avg_order",
-    )
-    .sort("order_id")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 12. WHERE vs QUALIFY
 # =========================================================================================
@@ -974,26 +756,23 @@ Example below:
 3. QUALIFY keeps only each customer's highest-value paid order.
 '''
 
-out_sql = lf_orders.sql(
-    """
-    SELECT
-        customer_id,
-        customer,
-        order_id,
-        status,
-        product,
-        total_amount
-    FROM self
-    WHERE status = 'paid'
-    WINDOW paid_value_window AS (
-        PARTITION BY customer_id
-        ORDER BY (0 - total_amount), order_id
+print(
+    lf_orders
+    .sql(
+        '''
+        SELECT customer_id, customer, order_id, status, product, total_amount
+        FROM self
+        WHERE status = 'paid'
+        WINDOW paid_value_window AS (
+            PARTITION BY customer_id
+            ORDER BY (0 - total_amount), order_id
+        )
+        QUALIFY ROW_NUMBER() OVER paid_value_window = 1
+        ORDER BY customer
+        '''
     )
-    QUALIFY ROW_NUMBER() OVER paid_value_window = 1
-    ORDER BY customer
-    """
+    .collect()
 )
-print(out_sql.collect())
 # shape: (7, 6)
 # ┌─────────────┬──────────┬──────────┬────────┬──────────┬──────────────┐
 # │ customer_id ┆ customer ┆ order_id ┆ status ┆ product  ┆ total_amount │
@@ -1009,20 +788,6 @@ print(out_sql.collect())
 # │ 7           ┆ Henry    ┆ 1015     ┆ paid   ┆ Mouse    ┆ 214.000      │
 # └─────────────┴──────────┴──────────┴────────┴──────────┴──────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .sort("customer_id", "total_amount", "order_id", descending=[False, True, False])
-    .with_columns(
-        c("order_id").cum_count().over("customer_id").alias("paid_value_row_number")
-    )
-    .filter(c("paid_value_row_number") == 1)
-    .select("customer", "order_id", "status", "product", "total_amount")
-    .sort("customer")
-)
-print(out_native.collect())
-
 # =========================================================================================
 # 13. SQLContext example
 # =========================================================================================
@@ -1032,28 +797,26 @@ instead of self.
 '''
 
 ctx = pl.SQLContext(orders=lf_orders)
-
-out_sql = ctx.execute(
-    """
-    SELECT
-        customer,
-        order_id,
-        product,
-        region,
-        total_amount,
-        RANK() OVER (
+print(
+    ctx
+    .execute(
+        '''
+        SELECT
+            customer, order_id, product, region, total_amount,
+            RANK() OVER (
+                PARTITION BY region
+                ORDER BY total_amount DESC
+            ) AS rank_in_region
+        FROM orders
+        QUALIFY RANK() OVER (
             PARTITION BY region
             ORDER BY total_amount DESC
-        ) AS rank_in_region
-    FROM orders
-    QUALIFY RANK() OVER (
-        PARTITION BY region
-        ORDER BY total_amount DESC
-    ) <= 3
-    ORDER BY region, rank_in_region, order_id
-    """
+        ) <= 3
+        ORDER BY region, rank_in_region, order_id
+        '''
+    )
+    .collect()
 )
-print(out_sql.collect())
 # shape: (12, 6)
 # ┌──────────┬──────────┬──────────┬────────┬──────────────┬────────────────┐
 # │ customer ┆ order_id ┆ product  ┆ region ┆ total_amount ┆ rank_in_region │
