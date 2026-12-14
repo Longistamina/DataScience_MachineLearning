@@ -2,28 +2,14 @@
 '''
 Polars SQL table operations, EXPLAIN, and UNNEST.
 
-Main ideas:
-1. SQLContext stores registered DataFrame/LazyFrame objects as SQL tables.
-2. SHOW TABLES lists the tables currently registered in a context.
-3. CREATE TABLE AS SELECT creates a new registered table from a query result.
-4. DELETE FROM removes rows from a registered table when supported by your Polars version.
-5. TRUNCATE TABLE removes all rows while keeping the table registered.
-6. DROP TABLE unregisters a table from the SQLContext.
-7. EXPLAIN returns the Polars query plan for a SQL query.
-8. UNNEST can create rows from array/list literals inside SQL.
-
-Important Polars SQL notes:
-+ Polars SQL is not a separate database engine. SQL is translated into Polars
-  query plans and executed by Polars.
-+ These operations affect tables registered inside the SQLContext. They do not
-  modify external files on disk.
-+ CREATE TABLE registers a new table in the context. The statement itself is not
-  the table; query the table afterwards with SELECT.
-+ SQL table-operation support can differ between Polars versions. If DELETE or
-  TRUNCATE is unavailable in your installed version, use the native Polars
-  fallback patterns shown in this file.
-+ Use native Polars expressions when you need maximum compatibility or the newest
-  DataFrame features.
+1. SHOW TABLES
+2. CREATE TABLE AS SELECT
+3. CREATE TABLE LIKE
+4. DELETE FROM
+5. TRUNCATE TABLE
+6. DROP TABLE
+7. EXPLAIN
+9. Common mistakes
 '''
 
 import datetime as dt
@@ -44,11 +30,9 @@ pl.Config.set_tbl_width_chars(120)
 The examples are self-contained so this file can run without external datasets.
 
 We create a small order table, then register it in SQLContext.
-The context is created with eager=True so ctx.execute(...) directly returns a
-DataFrame for SELECT/SHOW/EXPLAIN queries.
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
         "customer": ["Alice", "Bob", "Alice", "Diana", "Bob", "Evan", "Alice", "Diana"],
@@ -71,8 +55,8 @@ df_orders = pl.DataFrame(
     }
 )
 
-df_orders = (
-    df_orders
+lf_orders = (
+    lf_orders
     .with_columns(
         (c("quantity") * c("unit_price")).alias("gross_amount"),
     )
@@ -84,9 +68,7 @@ df_orders = (
     )
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (8, 12)
 # ┌──────────┬──────────┬────────┬──────────┬──────────┬───┬───────────┬────────────┬────────────┬───────────┬───────────┐
 # │ order_id ┆ customer ┆ region ┆ product  ┆ quantity ┆ … ┆ status    ┆ order_date ┆ gross_amou ┆ discount_ ┆ net_amoun │
@@ -104,7 +86,7 @@ print(df_orders)
 # │ 1008     ┆ Diana    ┆ North  ┆ Desk     ┆ 1        ┆ … ┆ paid      ┆ 2024-04-04 ┆ 400.000    ┆ 40.000    ┆ 360.000   │
 # └──────────┴──────────┴────────┴──────────┴──────────┴───┴───────────┴────────────┴────────────┴───────────┴───────────┘
 
-ctx = pl.SQLContext(orders=lf_orders, eager=True)
+ctx = pl.SQLContext(orders=lf_orders)
 
 # =========================================================================================
 # 1. SHOW TABLES
@@ -116,8 +98,7 @@ Native Polars equivalent:
     ctx.tables()
 '''
 
-out_sql = ctx.execute("SHOW TABLES")
-print(out_sql)
+print(ctx.execute("SHOW TABLES").collect())
 # shape: (1, 1)
 # ┌────────┐
 # │ name   │
@@ -143,20 +124,13 @@ registered table afterwards with SELECT.
 ctx.execute(
     """
     CREATE TABLE paid_orders AS
-    SELECT
-        order_id,
-        customer,
-        region,
-        product,
-        quantity,
-        net_amount,
-        order_date
+    SELECT order_id, customer, region, product, quantity, net_amount, order_date
     FROM orders
     WHERE status = 'paid'
     """
 )
 
-print(ctx.execute("SHOW TABLES"))
+print(ctx.execute("SHOW TABLES").collect())
 # shape: (2, 1)
 # ┌─────────────┐
 # │ name        │
@@ -167,14 +141,16 @@ print(ctx.execute("SHOW TABLES"))
 # │ paid_orders │
 # └─────────────┘
 
-out_sql = ctx.execute(
-    """
-    SELECT *
-    FROM paid_orders
-    ORDER BY order_id
-    """
+print(
+    ctx.execute(
+        """
+        SELECT *
+        FROM paid_orders
+        ORDER BY order_id
+        """
+    )
+    .collect()
 )
-print(out_sql)
 # shape: (6, 7)
 # ┌──────────┬──────────┬────────┬──────────┬──────────┬────────────┬────────────┐
 # │ order_id ┆ customer ┆ region ┆ product  ┆ quantity ┆ net_amount ┆ order_date │
@@ -188,25 +164,6 @@ print(out_sql)
 # │ 1006     ┆ Evan     ┆ North  ┆ Monitor  ┆ 2        ┆ 400.000    ┆ 2024-03-15 │
 # │ 1008     ┆ Diana    ┆ North  ┆ Desk     ┆ 1        ┆ 360.000    ┆ 2024-04-04 │
 # └──────────┴──────────┴────────┴──────────┴──────────┴────────────┴────────────┘
-
-# Native Polars equivalent: build the query and register it manually.
-ctx.register(
-    name="paid_orders_native",
-    frame=(
-        lf_orders
-        .filter(c("status") == "paid")
-        .select(
-            "order_id",
-            "customer",
-            "region",
-            "product",
-            "quantity",
-            "net_amount",
-            "order_date",
-        )
-    ),
-)
-print(ctx.execute("SELECT * FROM paid_orders_native ORDER BY order_id"))
 
 # =========================================================================================
 # 3. CREATE TABLE LIKE
@@ -224,8 +181,15 @@ ctx.execute(
     """
 )
 
-out_sql = ctx.execute("SELECT * FROM empty_paid_orders")
-print(out_sql)
+print(
+    ctx.execute(
+        """
+        SELECT *
+        FROM empty_paid_orders
+        """
+    )
+    .collect()
+)
 # shape: (0, 7)
 # ┌──────────┬──────────┬────────┬─────────┬──────────┬────────────┬────────────┐
 # │ order_id ┆ customer ┆ region ┆ product ┆ quantity ┆ net_amount ┆ order_date │
@@ -234,7 +198,7 @@ print(out_sql)
 # ╞══════════╪══════════╪════════╪═════════╪══════════╪════════════╪════════════╡
 # └──────────┴──────────┴────────┴─────────┴──────────┴────────────┴────────────┘
 
-print(ctx.execute("SHOW TABLES"))
+print(ctx.execute("SHOW TABLES").collect())
 # shape: (4, 1)
 # ┌────────────────────┐
 # │ name               │
@@ -246,10 +210,6 @@ print(ctx.execute("SHOW TABLES"))
 # │ paid_orders        │
 # │ paid_orders_native │
 # └────────────────────┘
-
-# Native Polars equivalent.
-ctx.register("empty_paid_orders_native", ctx.execute("SELECT * FROM paid_orders").head(0).lazy())
-print(ctx.execute("SELECT * FROM empty_paid_orders_native"))
 
 # =========================================================================================
 # 4. DELETE FROM
@@ -265,6 +225,8 @@ If your installed Polars version does not support DELETE yet, use the native
 fallback shown below: filter out the rows you want to remove, then re-register
 the table name.
 '''
+
+## ----------- before DELETE ------------ ##
 
 ctx.execute(
     """
@@ -282,6 +244,7 @@ print(
         ORDER BY status
         """
     )
+    .collect()
 )
 # shape: (3, 2)
 # ┌───────────┬────────┐
@@ -294,52 +257,32 @@ print(
 # │ pending   ┆ 1      │
 # └───────────┴────────┘
 
-try:
+## ----------- after DELETE ------------ ##
+
+ctx.execute(
+    """
+    DELETE FROM mutable_orders
+    WHERE status = 'cancelled'
+    """
+)
+
+print(
     ctx.execute(
         """
-        DELETE FROM mutable_orders
-        WHERE status = 'cancelled'
+        SELECT status, COUNT(*) AS n_rows
+        FROM mutable_orders
+        GROUP BY status
+        ORDER BY status
         """
     )
-
-    print(
-        ctx.execute(
-            """
-            SELECT status, COUNT(*) AS n_rows
-            FROM mutable_orders
-            GROUP BY status
-            ORDER BY status
-            """
-        )
-    )
-
-except Exception as exc:
-    print("DELETE FROM is not available in this Polars version or failed for this context.")
-    print(type(exc).__name__, exc)
-
-    # Native Polars fallback: keep rows that do not match the delete condition.
-    ctx.register(
-        "mutable_orders",
-        ctx.execute("SELECT * FROM mutable_orders").lazy().filter(c("status") != "cancelled"),
-    )
-
-    print(
-        ctx.execute(
-            """
-            SELECT status, COUNT(*) AS n_rows
-            FROM mutable_orders
-            GROUP BY status
-            ORDER BY status
-            """
-        )
-    )
+    .collect()
+)
 # shape: (3, 2)
 # ┌───────────┬────────┐
 # │ status    ┆ n_rows │
 # │ ---       ┆ ---    │
 # │ str       ┆ u32    │
 # ╞═══════════╪════════╡
-# │ cancelled ┆ 1      │
 # │ paid      ┆ 6      │
 # │ pending   ┆ 1      │
 # └───────────┴────────┘
@@ -359,6 +302,8 @@ query the table, take head(0), and register that empty frame back to the same
 name.
 '''
 
+## ----------- before TRUNCATE ------------ ##
+
 ctx.execute(
     """
     CREATE TABLE scratch_orders AS
@@ -367,7 +312,7 @@ ctx.execute(
     """
 )
 
-print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders"))
+print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders").collect())
 # shape: (1, 1)
 # ┌────────┐
 # │ n_rows │
@@ -377,19 +322,11 @@ print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders"))
 # │ 3      │
 # └────────┘
 
-try:
-    ctx.execute("TRUNCATE TABLE scratch_orders")
-    print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders"))
-    print(ctx.execute("SELECT * FROM scratch_orders"))
+## ----------- after TRUNCATE ------------ ##
 
-except Exception as exc:
-    print("TRUNCATE TABLE is not available in this Polars version or failed for this context.")
-    print(type(exc).__name__, exc)
+ctx.execute("TRUNCATE TABLE scratch_orders")
 
-    # Native Polars fallback.
-    ctx.register("scratch_orders", ctx.execute("SELECT * FROM scratch_orders").head(0).lazy())
-    print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders"))
-    print(ctx.execute("SELECT * FROM scratch_orders"))
+print(ctx.execute("SELECT COUNT(*) AS n_rows FROM scratch_orders").collect())
 # shape: (1, 1)
 # ┌────────┐
 # │ n_rows │
@@ -398,6 +335,8 @@ except Exception as exc:
 # ╞════════╡
 # │ 0      │
 # └────────┘
+
+print(ctx.execute("SELECT * FROM scratch_orders").collect())
 # shape: (0, 12)
 # ┌──────────┬──────────┬────────┬─────────┬──────────┬───┬────────┬────────────┬─────────────┬─────────────┬────────────┐
 # │ order_id ┆ customer ┆ region ┆ product ┆ quantity ┆ … ┆ status ┆ order_date ┆ gross_amoun ┆ discount_am ┆ net_amount │
@@ -417,7 +356,7 @@ Use IF EXISTS when the table may or may not be present.
 This avoids raising an error for missing table names.
 '''
 
-print(ctx.execute("SHOW TABLES"))
+print(ctx.execute("SHOW TABLES").collect())
 # shape: (7, 1)
 # ┌──────────────────────────┐
 # │ name                     │
@@ -436,7 +375,7 @@ print(ctx.execute("SHOW TABLES"))
 ctx.execute("DROP TABLE IF EXISTS empty_paid_orders")
 ctx.execute("DROP TABLE IF EXISTS empty_paid_orders_native")
 
-print(ctx.execute("SHOW TABLES"))
+print(ctx.execute("SHOW TABLES").collect())
 # shape: (5, 1)
 # ┌────────────────────┐
 # │ name               │
@@ -450,10 +389,6 @@ print(ctx.execute("SHOW TABLES"))
 # │ scratch_orders     │
 # └────────────────────┘
 
-# Native Polars equivalent: unregister the table name.
-ctx.unregister("paid_orders_native")
-print(ctx.execute("SHOW TABLES"))
-
 # =========================================================================================
 # 7. EXPLAIN
 # =========================================================================================
@@ -464,19 +399,21 @@ This is the SQL equivalent of inspecting a LazyFrame query plan with .explain().
 The exact text can differ by Polars version and optimization settings.
 '''
 
-out_sql = ctx.execute(
-    """
-    EXPLAIN
-    SELECT
-        region,
-        SUM(net_amount) AS total_net_amount
-    FROM orders
-    WHERE status = 'paid'
-    GROUP BY region
-    ORDER BY total_net_amount DESC
-    """
+print(
+    ctx.execute(
+        """
+        EXPLAIN
+        SELECT
+            region,
+            SUM(net_amount) AS total_net_amount
+        FROM orders
+        WHERE status = 'paid'
+        GROUP BY region
+        ORDER BY total_net_amount DESC
+        """
+    )
+    .collect()
 )
-print(out_sql)
 # shape: (8, 1)
 # ┌─────────────────────────────────┐
 # │ Logical Plan                    │
@@ -493,16 +430,6 @@ print(out_sql)
 # │         DF ["order_id", "custo… │
 # └─────────────────────────────────┘
 
-# Native Polars equivalent.
-lf_plan = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .group_by("region")
-    .agg(c("net_amount").sum().alias("total_net_amount"))
-    .sort("total_net_amount", descending=True)
-)
-print(lf_plan.explain())
-
 # =========================================================================================
 # 8. UNNEST
 # =========================================================================================
@@ -510,21 +437,23 @@ print(lf_plan.explain())
 UNNEST can turn array/list literals into a table.
 
 This is useful for small inline lookup tables or demonstration data. For larger
-lookup data, it is usually clearer to create/register a Polars DataFrame.
+lookup data, it is usually clearer to create/register a Polars LazyFrame.
 '''
 
-out_sql = ctx.execute(
-    """
-    SELECT *
-    FROM UNNEST(
-        [1, 2, 3, 4],
-        ['Keyboard', 'Mouse', 'Monitor', 'Desk'],
-        [120.0, 35.0, 250.0, 400.0]
-    ) AS product_lookup(product_id, product, list_price)
-    ORDER BY product_id
-    """
+print(
+    ctx.execute(
+        """
+        SELECT *
+        FROM UNNEST(
+            [1, 2, 3, 4],
+            ['Keyboard', 'Mouse', 'Monitor', 'Desk'],
+            [120.0, 35.0, 250.0, 400.0]
+        ) AS product_lookup(product_id, product, list_price)
+        ORDER BY product_id
+        """
+    )
+    .collect()
 )
-print(out_sql)
 # shape: (4, 3)
 # ┌────────────┬──────────┬────────────┐
 # │ product_id ┆ product  ┆ list_price │
@@ -538,24 +467,26 @@ print(out_sql)
 # └────────────┴──────────┴────────────┘
 
 # Use UNNEST as an inline lookup table in a join.
-out_sql = ctx.execute(
-    """
-    SELECT
-        o.order_id,
-        o.product,
-        o.quantity,
-        p.list_price,
-        o.quantity * p.list_price AS list_value
-    FROM orders AS o
-    INNER JOIN UNNEST(
-        ['Keyboard', 'Mouse', 'Monitor', 'Desk'],
-        [120.0, 35.0, 250.0, 400.0]
-    ) AS p(product, list_price)
-        ON o.product = p.product
-    ORDER BY o.order_id
-    """
+print(
+    ctx.execute(
+        """
+        SELECT
+            o.order_id,
+            o.product,
+            o.quantity,
+            p.list_price,
+            o.quantity * p.list_price AS list_value
+        FROM orders AS o
+        INNER JOIN UNNEST(
+            ['Keyboard', 'Mouse', 'Monitor', 'Desk'],
+            [120.0, 35.0, 250.0, 400.0]
+        ) AS p(product, list_price)
+            ON o.product = p.product
+        ORDER BY o.order_id
+        """
+    )
+    .collect()
 )
-print(out_sql)
 # shape: (8, 5)
 # ┌──────────┬──────────┬──────────┬────────────┬────────────┐
 # │ order_id ┆ product  ┆ quantity ┆ list_price ┆ list_value │
@@ -573,21 +504,20 @@ print(out_sql)
 # └──────────┴──────────┴──────────┴────────────┴────────────┘
 
 # Native Polars equivalent: create a small lookup frame and join normally.
-lf_product_lookup = pl.LazyFrame(
-    {
-        "product": ["Keyboard", "Mouse", "Monitor", "Desk"],
-        "list_price": [120.0, 35.0, 250.0, 400.0],
-    }
-)
-
-out_native = (
-    lf_orders
-    .join(lf_product_lookup, on="product", how="inner")
-    .with_columns((c("quantity") * c("list_price")).alias("list_value"))
-    .select("order_id", "product", "quantity", "list_price", "list_value")
-    .sort("order_id")
-)
-print(out_native.collect())
+# lf_product_lookup = pl.LazyFrame(
+#     {
+#         "product": ["Keyboard", "Mouse", "Monitor", "Desk"],
+#         "list_price": [120.0, 35.0, 250.0, 400.0],
+#     }
+# )
+# out_native = (
+#     lf_orders
+#     .join(lf_product_lookup, on="product", how="inner")
+#     .with_columns((c("quantity") * c("list_price")).alias("list_value"))
+#     .select("order_id", "product", "quantity", "list_price", "list_value")
+#     .sort("order_id")
+# )
+# print(out_native.collect())
 
 # =========================================================================================
 # 9. Common mistakes

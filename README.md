@@ -8,7 +8,7 @@
 - [04_MathFunctions_Random](#04_mathfunctions_random)
 - [05_Numba_PyInstaller_PythonCompilers](#05_numba_pyinstalelr_pythoncompilers)
 - [06_Pandas_dataframe](#06_pandas_dataframe)
-- [07_Polars_fasterDF_SQL](#07_polars_fasterdf_sql)
+- [07_Polars_LazyFrame](#07_polars_lazyframe)
 
 ## 00_Course_Intro
 + [00_Course_Intro_part_01](https://www.youtube.com/watch?v=v1ZxYlfbZ9o): 1st/11/2025
@@ -355,8 +355,8 @@
       * Bonus: `marimo` as an alternative to jupyter-notebook
       * Bonus: `uv` as an alternative to conda and pip
         
-## 07_Polars_fasterDF_SQL
-  + [07_Polars_fasterDF_SQL_part_01](https://youtu.be/Fv5YYwXusVo): 12th/12/2026
+## 07_Polars_LazyFrame
+  + [07_Polars_LazyFrame_part_01](https://youtu.be/Fv5YYwXusVo): 12th/12/2026
       * `pl.Series`: create and clone 
       * `pl.Series`: dtype, attributes and name 
       * `pl.Series`: select and access elements

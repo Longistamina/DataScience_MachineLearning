@@ -2,18 +2,9 @@
 '''
 Mix Polars SQL with native Polars expressions.
 
-This file is intentionally short.
-
-Main ideas:
-1. A LazyFrame.sql(...) query returns another LazyFrame, so you can keep chaining
-   normal Polars methods such as .with_columns(), .filter(), .select(), .sort(),
-   and finally .collect().
-2. pl.sql_expr(...) parses SQL expression fragments into normal Polars expressions,
-   so you can use SQL-style expressions inside native Polars pipelines.
-
-Use SQL when a query is clearer in SQL.
-Use native Polars when method chaining, selectors, or expression APIs are clearer.
-You can freely mix both styles in the same workflow.
+1. SQL first, then continue with native Polars
+2. pl.sql_expr(...): Native pipeline with SQL expression fragments
+3. Quick summary
 '''
 
 import polars as pl
@@ -37,7 +28,7 @@ We use a small order table with:
 + one null region to keep the examples realistic
 '''
 
-df_orders = pl.DataFrame(
+lf_orders = pl.LazyFrame(
     {
         "order_id": [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
         "customer": ["Alice", "Bob", "Alice", "Diana", "Bob", "Evan", "Alice", "Gina"],
@@ -50,9 +41,7 @@ df_orders = pl.DataFrame(
     }
 )
 
-lf_orders = df_orders.lazy()
-
-print(df_orders)
+print(lf_orders.collect())
 # shape: (8, 8)
 # ┌──────────┬──────────┬────────┬──────────┬──────────┬────────────┬───────────────┬───────────┐
 # │ order_id ┆ customer ┆ region ┆ product  ┆ quantity ┆ unit_price ┆ discount_rate ┆ status    │
@@ -84,39 +73,27 @@ Workflow:
 3. Use native .filter(), .select(), .sort(), and .collect().
 '''
 
-out_mixed = (
+print(
     lf_orders
-    .sql(
-        """
+    .sql( # start with sql
+        '''
         SELECT
-            order_id,
-            customer,
-            region,
-            product,
-            quantity,
-            unit_price,
+            order_id, customer, region, product, quantity, unit_price,
             quantity * unit_price AS gross_amount,
             status
         FROM self
         WHERE status = 'paid'
-        """
+        '''
     )
-    .with_columns(
+    .with_columns( # continue with native polars
         (c("gross_amount") >= 250).alias("large_paid_order"),
         c("region").fill_null("Unknown").alias("region"),
     )
     .filter(c("large_paid_order"))
-    .select(
-        "order_id",
-        "customer",
-        "region",
-        "product",
-        "gross_amount",
-        "large_paid_order",
-    )
+    .select("order_id", "customer", "region", "product", "gross_amount", "large_paid_order")
     .sort("gross_amount", descending=True)
+    .collect()
 )
-print(out_mixed.collect())
 # shape: (4, 6)
 # ┌──────────┬──────────┬─────────┬──────────┬──────────────┬──────────────────┐
 # │ order_id ┆ customer ┆ region  ┆ product  ┆ gross_amount ┆ large_paid_order │
@@ -129,39 +106,8 @@ print(out_mixed.collect())
 # │ 1003     ┆ Alice    ┆ East    ┆ Monitor  ┆ 250.000      ┆ true             │
 # └──────────┴──────────┴─────────┴──────────┴──────────────┴──────────────────┘
 
-# Native Polars equivalent.
-out_native = (
-    lf_orders
-    .filter(c("status") == "paid")
-    .select(
-        "order_id",
-        "customer",
-        "region",
-        "product",
-        "quantity",
-        "unit_price",
-        (c("quantity") * c("unit_price")).alias("gross_amount"),
-        "status",
-    )
-    .with_columns(
-        (c("gross_amount") >= 250).alias("large_paid_order"),
-        c("region").fill_null("Unknown").alias("region"),
-    )
-    .filter(c("large_paid_order"))
-    .select(
-        "order_id",
-        "customer",
-        "region",
-        "product",
-        "gross_amount",
-        "large_paid_order",
-    )
-    .sort("gross_amount", descending=True)
-)
-print(out_native.collect())
-
 # =========================================================================================
-# 2. Native pipeline with SQL expression fragments
+# 2. pl.sql_expr(...): Native pipeline with SQL expression fragments
 # =========================================================================================
 '''
 pl.sql_expr(...) converts SQL expression strings into normal Polars expressions.
@@ -174,7 +120,7 @@ Important:
     pl.sql_expr(...) is for expression fragments, not full SELECT queries.
 '''
 
-out_mixed_expr = (
+print(
     lf_orders
     .with_columns(
         pl.sql_expr(
@@ -197,8 +143,8 @@ out_mixed_expr = (
     )
     .with_columns(c("region").fill_null("Unknown"))
     .sort("net_sales", descending=True)
+    .collect()
 )
-print(out_mixed_expr.collect())
 # shape: (4, 4)
 # ┌─────────┬───────────────┬───────────┬───────────────┐
 # │ region  ┆ n_paid_orders ┆ net_sales ┆ avg_net_order │
@@ -210,29 +156,6 @@ print(out_mixed_expr.collect())
 # │ East    ┆ 2             ┆ 428.500   ┆ 214.250       │
 # │ West    ┆ 1             ┆ 140.000   ┆ 140.000       │
 # └─────────┴───────────────┴───────────┴───────────────┘
-
-# Native Polars equivalent.
-out_native_expr = (
-    lf_orders
-    .with_columns(
-        (c("quantity") * c("unit_price")).alias("gross_amount"),
-        (c("quantity") * c("unit_price") * c("discount_rate")).alias("discount_amount"),
-        (c("status") == "paid").alias("is_paid"),
-    )
-    .with_columns(
-        (c("gross_amount") - c("discount_amount")).alias("net_amount")
-    )
-    .filter(c("is_paid"))
-    .group_by("region")
-    .agg(
-        pl.len().alias("n_paid_orders"),
-        c("net_amount").sum().alias("net_sales"),
-        c("net_amount").mean().alias("avg_net_order"),
-    )
-    .with_columns(c("region").fill_null("Unknown"))
-    .sort("net_sales", descending=True)
-)
-print(out_native_expr.collect())
 
 # =========================================================================================
 # 3. Quick summary
