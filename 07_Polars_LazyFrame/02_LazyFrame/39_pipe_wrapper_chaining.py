@@ -23,10 +23,13 @@ Important Polars ideas:
 2. Apply with .pipe() for custom functions
 3. Apply with .group_by()
 4. Apply with .plot
-5. All-in-one workflow example
+
+5. Enhance readability with `pipe(udf)`
+6. Use `wraps` decorator to log more information
 '''
 
-from functools import reduce
+import re
+from functools import reduce, wraps
 from pathlib import Path
 
 import altair as alt
@@ -131,31 +134,17 @@ print(lf_pokemon.head().collect())
 # └────────────────┴────────┴────────┴───────┴─────┴────────┴─────────┴────────┴────────┴───────┴────────────┴───────────┘
 
 # Example with Boston Housing dataset and reframing technique.
-# SciPy functions need materialized scalar inputs, so this is a deliberate collect() + pipe() fallback.
+qs = [0.25, 0.50, 0.75, 1.00]
+ppfs = ["25th", "50th", "75th", "100th"]
 lf_boston_stats = (
     pl.scan_csv(data_dir / "BostonHousing.csv")
     .rename(lambda col: col.lower())
-    .select("rm", "lstat", "medv")
-    .collect()
-    .pipe(
-        lambda df: pl.LazyFrame({
-            "index": ["ppf_25th", "ppf_50th", "ppf_75th", "ppf_100th"],
-            "rm_norm": stats.norm.ppf(
-                q=[0.25, 0.5, 0.75, 1],
-                loc=df["rm"].mean(),
-                scale=df["rm"].std(),
-            ),
-            "lstat_expon": stats.expon.ppf(
-                q=[0.25, 0.5, 0.75, 1],
-                scale=df["lstat"].mean(),
-            ),
-            "medv_gamma": stats.gamma.ppf(
-                q=[0.25, 0.5, 0.75, 1],
-                a=2,
-                scale=df["medv"].mean() / 2,
-            ),
-        })
+    .select(
+        c("rm").map_batches(lambda x: stats.norm.ppf(q=qs, loc=x.mean(), scale=x.std()), pl.Float64).alias("rm_norm"),
+        c("lstat").map_batches(lambda x: stats.expon.ppf(q=qs, scale=x.mean()), pl.Float64).alias("lstat_expon"),
+        c("medv").map_batches(lambda x: stats.gamma.ppf(q=qs, a=2, scale=x.mean()/2), pl.Float64).alias("medv_gamma")
     )
+    .select(pl.Series("ppf", ppfs), pl.all())
 )
 
 print(lf_boston_stats.collect())
@@ -240,22 +229,71 @@ chart_attack_defense = (
 )
 chart_attack_defense.show()
 
-# =========================================================================================
-# 5. All-in-one workflow
-# =========================================================================================
-'''
-This is a larger workflow that chains several ideas:
-+ read Excel eagerly, then convert to LazyFrame
-+ rename columns
-+ replace subject names using reduce(...)
-+ translate selected values
-+ parse string dates into pl.Date
-+ cast categorical columns
-+ split a packed SCORE string into multiple numeric subject columns
-+ drop columns that are no longer needed
 
-Polars does not have a pandas-style index, so ID remains a normal column.
+# =========================================================================================
+# 5. Enhance readability with `pipe(udf)`
+# =========================================================================================
 '''
+Wrap each step in a small, named function and chain them with .pipe(...).
+Each function accepts either a DataFrame or a LazyFrame and returns the same kind,
+so the whole pipeline can stay lazy until the final .collect().
+'''
+
+Frame = pl.DataFrame | pl.LazyFrame
+
+def scan_pokemon_csv(data_dir: str | Path) -> pl.LazyFrame:
+    return pl.scan_csv(Path(data_dir)/"pokemon.csv")
+
+def clean_columns_name(frame: Frame) -> Frame:
+    return frame.rename(lambda name: re.sub(r"\s+", "_", name.strip()).replace(".", "").lower())
+
+def convert_to_boolean(frame: Frame, *columns) -> Frame:
+    columns = [str(col) for col in columns]
+    return frame.with_columns(c(*columns).cast(pl.Boolean))
+
+def convert_to_category(frame: Frame, *columns) -> Frame:
+    columns = [str(col) for col in columns]
+    return frame.with_columns(c(*columns).cast(pl.Categorical))
+
+def convert_to_ordered(frame: Frame, *columns) -> Frame:
+    # pl.Enum is Polars' ordered categorical, but it needs its categories up front,
+    # so collect the sorted unique values of every column in a single pass first.
+    columns = [str(col) for col in columns]
+    categories = (
+        frame.lazy()
+        .select(c(col).cast(pl.String).drop_nulls().unique().sort().implode() for col in columns)
+        .collect()
+        .row(0)
+    )
+    return frame.with_columns(
+        c(col).cast(pl.String).cast(pl.Enum(cats)) for col, cats in zip(columns, categories)
+    )
+
+##--------------------##
+
+lf_pokemon = (
+    scan_pokemon_csv(data_dir=data_dir)
+    .drop('#')
+    .pipe(clean_columns_name)
+    .pipe(convert_to_boolean, 'legendary')
+    .pipe(convert_to_category, 'type_1', 'type_2')
+    .pipe(convert_to_ordered, 'generation')
+)
+
+print(lf_pokemon.head().collect())
+
+# =========================================================================================
+# 6. Use `wraps` decorator to log more information
+# =========================================================================================
+'''
+log_shape prints the shape after each step. A LazyFrame has no shape until it is
+collected, so for lazy frames it only reports "lazy".
+
+Note: with a LazyFrame, these prints run while the query plan is being built,
+not while the data is processed. Drop the .lazy() call below to see real shapes.
+'''
+
+Frame = pl.DataFrame | pl.LazyFrame
 
 dict_subjects = {
     'Toán':'Math',
@@ -279,10 +317,26 @@ dict_translate = {
 
 ##-------------------##
 
-lf_bac = (
-    pl.read_excel(data_dir/"Baccalaureate_2016.xlsx")
-    .lazy()
-    .rename({ # Change column names to English
+def log_shape(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        result = func(*args, **kwargs)
+        if isinstance(result, pl.LazyFrame):
+            print(f"{func.__name__}: lazy")
+        else:
+            print(f"{func.__name__}: {result.shape}")
+        return result
+    return wrapper
+
+##-------------------##
+
+@log_shape
+def read_bac2016_excel(data_dir: str | Path) -> pl.DataFrame:
+    return pl.read_excel(Path(data_dir)/"Baccalaureate_2016.xlsx")
+
+@log_shape
+def colnames_to_english(frame: Frame) -> Frame:
+    return frame.rename({ # Change column names to English
         "SOBAODANH": "ID",
         "HO_TEN": "FULL_NAME",
         "NGAY_SINH": "BIRTHDAY",
@@ -290,75 +344,77 @@ lf_bac = (
         "GIOI_TINH": "GENDER",
         "DIEM_THI": "SCORE",
     })
-    .with_columns( # "Toán:  2.5  Ngữ Văn:  3.2..." => "Math:  2.5  Ngữ Văn:  3.2..." => "Math:  2.5  Literature:  3.2..."
+
+@log_shape
+def score_subjects_to_english(frame: Frame) -> Frame:
+    # "Toán:  2.5  Ngữ văn:  3.2..." => "Math:  2.5  Ngữ văn:  3.2..." => "Math:  2.5  Literature:  3.2..."
+    return frame.with_columns(
         reduce(
-            lambda expr, item: expr.str.replace_all(item[0], item[1]),
+            lambda expr, item: expr.str.replace_all(item[0], item[1], literal=True),
             dict_subjects.items(),
-            c.SCORE
-        ).alias("SCORE")
+            c('SCORE'),
+        ).alias('SCORE')
     )
-    .with_columns(cs.string().replace(dict_translate))
-    .with_columns(
-        c("EXAM_LOCATION").cast(pl.Categorical),
-        c.GENDER.cast(pl.Categorical),
-        c.BIRTHDAY.str.strptime(dtype=pl.Date, format='%d/%m/%Y', strict=False) # Convert BIRTHDAY to Datetime
+
+@log_shape
+def remaining_values_to_english(frame: Frame) -> Frame:
+    return frame.with_columns(cs.string().replace(dict_translate))
+
+@log_shape
+def to_category(frame: Frame, *columns) -> Frame:
+    columns = [str(col) for col in columns]
+    return frame.with_columns(c(*columns).cast(pl.Categorical))
+
+@log_shape
+def to_date(frame: Frame, *columns) -> Frame:
+    columns = [str(col) for col in columns]
+    return frame.with_columns(c(*columns).str.strptime(dtype=pl.Date, format='%d/%m/%Y', strict=False))
+
+@log_shape
+def extract_subjects_to_columns(frame: Frame, *subjects) -> Frame:
+    subjects = [str(subj) for subj in subjects]
+    return frame.with_columns(
+        c('SCORE').str.extract(rf'{subj}:\s*(\d+\.?\d*)').cast(pl.Float32).alias(subj)
+        for subj in subjects
     )
-    .with_columns(
-        #c.SCORE.str.extract(rf"{subject}:\s*(\d+\.\d+)").cast(pl.Float32).fill_null("not_attend").alias(f"{subject}")
-        c.SCORE.str.extract(rf"{subject}:\s*(\d+\.\d+)").cast(pl.Float32).alias(f"{subject}")
-        for subject in dict_subjects.values()
-    )
-    .drop('SCORE', 'BIRTHDAY', 'EXAM_LOCATION')
+
+@log_shape
+def drop_cols_log(frame: Frame, *columns) -> Frame:
+    columns = [str(col) for col in columns]
+    return frame.drop(*columns)
+
+##-------------------##
+
+print(
+    read_bac2016_excel(data_dir)
+    .lazy()                     # Remove this line to run eagerly and log real shapes
+    .pipe(colnames_to_english)
+    .pipe(score_subjects_to_english)
+    .pipe(remaining_values_to_english)
+    .pipe(to_category, 'EXAM_LOCATION', 'GENDER')
+    .pipe(to_date, 'BIRTHDAY')
+    .pipe(extract_subjects_to_columns, *dict_subjects.values())
+    .pipe(drop_cols_log, 'SCORE', 'BIRTHDAY', 'EXAM_LOCATION')
+    .head()                     # No index in Polars: ID stays a normal column
+    .collect()
 )
-
-print(lf_bac.collect())
-# shape: (34_826, 11)
-# ┌───────────┬─────────────────┬────────┬──────┬────────────┬───┬─────────┬─────────┬─────────┬─────────┬───────────┐
-# │ ID        ┆ FULL_NAME       ┆ GENDER ┆ Math ┆ Literature ┆ … ┆ History ┆ English ┆ Biology ┆ Physics ┆ Chemistry │
-# │ ---       ┆ ---             ┆ ---    ┆ ---  ┆ ---        ┆   ┆ ---     ┆ ---     ┆ ---     ┆ ---     ┆ ---       │
-# │ str       ┆ str             ┆ cat    ┆ f32  ┆ f32        ┆   ┆ f32     ┆ f32     ┆ f32     ┆ f32     ┆ f32       │
-# ╞═══════════╪═════════════════╪════════╪══════╪════════════╪═══╪═════════╪═════════╪═════════╪═════════╪═══════════╡
-# │ 018000001 ┆ DƯƠNG VIỆT AN   ┆ Male   ┆ 2.0  ┆ 5.5        ┆ … ┆ 3.0     ┆ null    ┆ null    ┆ null    ┆ null      │
-# │ 018000002 ┆ ĐỖ VĂN AN      ┆ Male   ┆ 5.5  ┆ 5.25       ┆ … ┆ null    ┆ 3.68    ┆ null    ┆ null    ┆ null      │
-# │ 018000003 ┆ ĐỖ XUÂN AN     ┆ Male   ┆ 4.5  ┆ 5.5        ┆ … ┆ null    ┆ 2.25    ┆ null    ┆ null    ┆ null      │
-# │ 018000004 ┆ ĐẶNG PHÚC AN    ┆ Female ┆ 3.0  ┆ 6.0        ┆ … ┆ null    ┆ 1.5     ┆ null    ┆ null    ┆ null      │
-# │ 018000005 ┆ ĐẶNG VĂN AN     ┆ Male   ┆ 2.25 ┆ 4.75       ┆ … ┆ null    ┆ 2.0     ┆ null    ┆ null    ┆ null      │
-# │ …         ┆ …               ┆ …      ┆ …    ┆ …          ┆ … ┆ …       ┆ …       ┆ …       ┆ …       ┆ …         │
-# │ HUI014539 ┆ VÒNG NGỌC YẾN  ┆ Female ┆ 0.75 ┆ 5.0        ┆ … ┆ null    ┆ null    ┆ 5.2     ┆ null    ┆ 4.8       │
-# │ HUI014540 ┆ VÒNG THANH YẾN ┆ Female ┆ 4.75 ┆ 5.75       ┆ … ┆ null    ┆ 3.33    ┆ 4.6     ┆ 6.8     ┆ 4.6       │
-# │ HUI014541 ┆ VŨ THỊ BẢO YẾN┆ Female ┆ 4.0  ┆ 5.5        ┆ … ┆ null    ┆ 3.6     ┆ null    ┆ 5.6     ┆ null      │
-# │ HUI014542 ┆ VŨ THỊ YẾN     ┆ Female ┆ 5.75 ┆ 6.0        ┆ … ┆ null    ┆ 2.88    ┆ null    ┆ 7.4     ┆ 4.8       │
-# │ HUI014543 ┆ VƯƠNG THỊ YẾN  ┆ Female ┆ 2.5  ┆ 4.25       ┆ … ┆ null    ┆ 3.0     ┆ 4.4     ┆ 4.2     ┆ 4.4       │
-# └───────────┴─────────────────┴────────┴──────┴────────────┴───┴─────────┴─────────┴─────────┴─────────┴───────────┘
-
-
-# =========================================================================================
-# 6. Quick summary
-# =========================================================================================
-'''
-Pandas -> Polars mental map
-
-1. General chaining
-   pandas: df.method1().method2().method3()
-   polars: lf.method1().method2().method3().collect()
-
-2. Custom pipeline step
-   pandas: df.pipe(lambda df: ...)
-   polars: lf.pipe(lambda lf: ...) or df.pipe(lambda df: ...)
-
-3. Grouped aggregation
-   pandas: df.groupby(...).agg(...).reset_index()
-   polars: lf.group_by(...).agg(...).collect()
-
-4. Plotting
-   pandas: df.plot(...)
-   polars: df.plot.<mark>(...) after collecting to eager DataFrame
-
-5. Index
-   pandas: df.set_index("ID")
-   polars: keep ID as a normal column
-
-6. External Python/SciPy
-   pandas: often works directly on Series/DataFrame
-   polars: use native expressions first; collect + pipe only when the external function needs Python objects
-'''
+# read_bac2016_excel: (34826, 6)
+# colnames_to_english: lazy
+# score_subjects_to_english: lazy
+# remaining_values_to_english: lazy
+# to_category: lazy
+# to_date: lazy
+# extract_subjects_to_columns: lazy
+# drop_cols_log: lazy
+# shape: (5, 11)
+# ┌───────────┬───────────────┬────────┬──────┬────────────┬───┬─────────┬─────────┬─────────┬─────────┬───────────┐
+# │ ID        ┆ FULL_NAME     ┆ GENDER ┆ Math ┆ Literature ┆ … ┆ History ┆ English ┆ Biology ┆ Physics ┆ Chemistry │
+# │ ---       ┆ ---           ┆ ---    ┆ ---  ┆ ---        ┆   ┆ ---     ┆ ---     ┆ ---     ┆ ---     ┆ ---       │
+# │ str       ┆ str           ┆ cat    ┆ f32  ┆ f32        ┆   ┆ f32     ┆ f32     ┆ f32     ┆ f32     ┆ f32       │
+# ╞═══════════╪═══════════════╪════════╪══════╪════════════╪═══╪═════════╪═════════╪═════════╪═════════╪═══════════╡
+# │ 018000001 ┆ DƯƠNG VIỆT AN ┆ Male   ┆ 2.0  ┆ 5.5        ┆ … ┆ 3.0     ┆ null    ┆ null    ┆ null    ┆ null      │
+# │ 018000002 ┆ ĐỖ VĂN AN     ┆ Male   ┆ 5.5  ┆ 5.25       ┆ … ┆ null    ┆ 3.68    ┆ null    ┆ null    ┆ null      │
+# │ 018000003 ┆ ĐỖ XUÂN AN    ┆ Male   ┆ 4.5  ┆ 5.5        ┆ … ┆ null    ┆ 2.25    ┆ null    ┆ null    ┆ null      │
+# │ 018000004 ┆ ĐẶNG PHÚC AN  ┆ Female ┆ 3.0  ┆ 6.0        ┆ … ┆ null    ┆ 1.5     ┆ null    ┆ null    ┆ null      │
+# │ 018000005 ┆ ĐẶNG VĂN AN   ┆ Male   ┆ 2.25 ┆ 4.75       ┆ … ┆ null    ┆ 2.0     ┆ null    ┆ null    ┆ null      │
+# └───────────┴───────────────┴────────┴──────┴────────────┴───┴─────────┴─────────┴─────────┴─────────┴───────────┘

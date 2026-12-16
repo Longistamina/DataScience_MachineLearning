@@ -5,6 +5,7 @@
    + Use maintain_order=True to preserve the first-seen order of group keys.
    + Use .sort(...) after aggregation when sorted group keys are desired.
    + Use .drop_nulls(...) before or after grouping when null group keys/results should be removed.
+   + Filter inside agg with c('x').filter(...) to aggregate only some rows of each group.
 
 2. Time-based grouping with group_by_dynamic():
    + Polars uses group_by_dynamic(index_column=..., every=...) for time-window grouping.
@@ -211,6 +212,44 @@ print(
     all_type_pairs
     .join(observed_type_pair_stats, on=['type_1', 'type_2'], how='left')
     .sort(['type_1', 'type_2'])
+    .collect()
+)
+
+##-------------------------------------------------##
+## Filter inside the aggregation (conditional agg) ##
+##-------------------------------------------------##
+'''
+`.filter(...)` BEFORE `.group_by(...)` removes rows from every aggregation, and a
+group whose rows are all removed disappears from the output.
+
+`c('x').filter(...)` INSIDE `.agg(...)` only affects that one expression, so each
+aggregation can use its own condition while every group is kept.
+(pandas needs a helper column or a lambda in .agg() to do this.)
+'''
+
+# Filter BEFORE grouping: only legendary Pokemon, so most types drop out
+print(
+    lf_pokemon
+    .filter(c('legendary'))
+    .group_by('type_1')
+    .agg(c('attack').mean().alias('mean_attack_legendary'))
+    .sort('type_1')
+    .collect()
+)
+
+# Filter INSIDE agg: every type is kept, each column has its own condition
+print(
+    lf_pokemon
+    .group_by('type_1')
+    .agg(
+        pl.len().alias('count'),
+        c('legendary').sum().alias('n_legendary'),                              # True counts as 1
+        c('attack').filter(c('legendary')).mean().alias('mean_attack_legendary'),  # null if no legendary
+        c('attack').filter(~c('legendary')).mean().alias('mean_attack_regular'),
+        c('total').filter(c('hp') > 100).sum().alias('total_sum_hp_gt_100'),     # 0 if no match
+        c('name').filter(c('speed') >= 100).len().alias('n_fast'),
+    )
+    .sort('type_1')
     .collect()
 )
 
