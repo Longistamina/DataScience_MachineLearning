@@ -7,7 +7,7 @@
 - [03_Vector_Matrix_Sparse](#03_vector_matrix_sparse)
 - [04_MathFunctions_Random](#04_mathfunctions_random)
 - [05_Numba_PyInstaller_PythonCompilers](#05_numba_pyinstalelr_pythoncompilers)
-- [06_Pandas_dataframe](#06_pandas_dataframe)
+- [06_Pandas_DataFrame](#06_pandas_dataframe)
 - [07_Polars_LazyFrame](#07_polars_lazyframe)
 
 ## 00_Course_Intro
@@ -284,60 +284,60 @@
       * `pyinstaller` basic usage: compile the "compile_me.py", explain `build` and `dist` directories, explain `*.spec` file
       * `pyinstaller` compile one file: produce only the executable file, no build, no dist, no spec
 
-## 06_Pandas_dataframe
-  + [06_Pandas_dataframe_part_01](https://youtu.be/D5xcp5Wd7Wo): 05th/09/2026
+## 06_Pandas_DataFrame
+  + [06_Pandas_DataFrame_part_01](https://youtu.be/D5xcp5Wd7Wo): 05th/09/2026
       * `pd.Series`: create, copy, index, multi-index
       * `pd.Series`: explore Series' dtype, attributes and name
       * `pd.Series`: select and access Series' elements
       * `pd.Series`: update, add and drop Series' elements
-  + [06_Pandas_dataframe_part_02](https://youtu.be/kzyS7wlqqZY): 12th/09/2026
+  + [06_Pandas_DataFrame_part_02](https://youtu.be/kzyS7wlqqZY): 12th/09/2026
       * `pd.Series`: dtype conversion
       * `pd.Series`: convert to numpy, list, dictionary, string
       * `pd.Series`: math operations, comparison and logic operations
       * `pd.Series`: statistics methods and sampling
       * `pd.Series`: sorting, ranking, n largest, n smallest
       * `pd.Series`: rolling, expanding, ewm
-  + [06_Pandas_dataframe_part_03](https://youtu.be/hKbrXDmMTww): 19th/09/2026
+  + [06_Pandas_DataFrame_part_03](https://youtu.be/hKbrXDmMTww): 19th/09/2026
       * `pd.Series`: apply, transform, agg, groupby, pipe
       * `pd.Series`: filter, where
       * `pd.Series`: concat, combine
       * `pd.Series`: str - String
-  + [06_Pandas_dataframe_part_04](https://youtu.be/jgHbfwcwH6Y): 26th/09/2026
+  + [06_Pandas_DataFrame_part_04](https://youtu.be/jgHbfwcwH6Y): 26th/09/2026
       * `pd.Series`: cat - Categorical (ordered and unordered), unique, value_counts
       * `pd.Series`: dt - DateTime and TimeZone handling, Grouper by datetime
-  + [06_Pandas_dataframe_part_05](https://youtu.be/eNFXzdZgtXY): 03rd/10/2026
+  + [06_Pandas_DataFrame_part_05](https://youtu.be/eNFXzdZgtXY): 03rd/10/2026
       * `pd.Series`: pd.Timestamp and pd.timedelta
       * `pd.Series`: sampling (n or fraction)
       * `pd.Series`: boolean indexing, conditional filtering, `between`, `isin`, `~` negate
       * `pd.Series`: category encoding, quantitative discretizing
       * `pd.Series`: sparse series
-  + [06_Pandas_dataframe_part_06](https://youtu.be/lQ0zFbDtAb4): 10th/10/2026
+  + [06_Pandas_DataFrame_part_06](https://youtu.be/lQ0zFbDtAb4): 10th/10/2026
       * `pd.DataFrame`: create a DataFrame
       * `pd.DataFrame`: read a DataFrame from csv, excel, json, xml and urls
       * `pd.DataFrame`: head, tail, display info and memory usage
       * `pd.DataFrame`: examine a DataFrame's attributes
-  + [06_Pandas_dataframe_part_07](https://youtu.be/D8RQYmKeONU): 17th/10/2026
+  + [06_Pandas_DataFrame_part_07](https://youtu.be/D8RQYmKeONU): 17th/10/2026
       * `pd.DataFrame`: columns ~ change names, select, reorder, reindex, select by dtypes, drops
       * `pd.DataFrame`: indexing DataFrame's rows and columns with `at-loc` and `iat-iloc`
-  + [06_Pandas_dataframe_part_08](https://youtu.be/rHomG40Ktv4): 24th/10/2026
+  + [06_Pandas_DataFrame_part_08](https://youtu.be/rHomG40Ktv4): 24th/10/2026
       * `pd.DataFrame`: rows ~ change names, sampling, drops
       * `pd.DataFrame`: rows ~ filtering, boolean indexing with `col`, `loc` and `query`
-  + [06_Pandas_dataframe_part_09](https://youtu.be/Rm6uyNcBBsg): 31st/10/2026
+  + [06_Pandas_DataFrame_part_09](https://youtu.be/Rm6uyNcBBsg): 31st/10/2026
       * `pd.DataFrame`: `assign` and `eval` ~ modify and derive columns
       * `pd.DataFrame`: `sort` and `rank` 
       * `pd.DataFrame`: `agg` and reduction 
       * `pd.DataFrame`: `reframe` with `apply` and `df.pipe(lambda df: pd.DataFrame(...))`
-  + [06_Pandas_dataframe_part_10](https://youtu.be/GczmHVJFAO4): 07th/11/2026
+  + [06_Pandas_DataFrame_part_10](https://youtu.be/GczmHVJFAO4): 07th/11/2026
       * `pd.DataFrame`: `across cols` transformation
       * `pd.DataFrame`: `groupby` aggregations
       * `pd.DataFrame`: `groupby` and `pd.Grouper` for time-based grouping
       * `pd.DataFrame`: `describe` for simple descriptive statistics
       * `pd.DataFrame`: `NA values` detecting, counting, dropping and filling
-  + [06_Pandas_dataframe_part_11](https://youtu.be/AxcoZwhByxY): 14th/11/2026
+  + [06_Pandas_DataFrame_part_11](https://youtu.be/AxcoZwhByxY): 14th/11/2026
       * `pd.DataFrame`: String data handling
       * `pd.DataFrame`: DateTime data handling 
       * `pd.DataFrame`: EWM - EMA (exponential moving average) explanation and visualization
-  + [06_Pandas_dataframe_part_12](https://youtu.be/m5Jrj5I-Kvs): 28th/11/2026
+  + [06_Pandas_DataFrame_part_12](https://youtu.be/m5Jrj5I-Kvs): 28th/11/2026
       * `pd.DataFrame`: Category (unordered + unordered) and Binary handling
       * `pd.DataFrame`: Factorize and One-Hot encoding
       * `pd.DataFrame`: Binning and Discretizing with `cut` and `qcut`
@@ -345,7 +345,7 @@
       * `pd.DataFrame`: long-to-wide with `pivot` and `pivot_table`
       * `pd.DataFrame`: wide-to-long with `melt` and `wide_to_long`
       * `pd.DataFrame`: contigency table with `crosstab`
-  + [06_Pandas_dataframe_part_13](https://youtu.be/wJ_J7IUWXg0): 05th/12/2026
+  + [06_Pandas_DataFrame_part_13](https://youtu.be/wJ_J7IUWXg0): 05th/12/2026
       * `pd.DataFrame`: `pipe`, `wrapper` and method chaining with `readability`
       * `pd.DataFrame`: save dataframe to `csv`, `excel` and `json`
       * `pd.DataFrame`: `pandas.get_option` and `pandas.set_option`
@@ -363,3 +363,13 @@
       * `pl.Series`: update, add and drop elements
       * `pl.Series`: dtype conversion (casting)
       * `pl.Series`: convert to other data structures (numpy array, python list and others)
+  + [07_Polars_LazyFrame_part_02](https://youtu.be/56KKtPht_Fg): 19th/12/2026
+      * `pl.Series`: mathematical operations and logical comparison 
+      * `pl.Series`: statistical methods and sampling
+      * `pl.Series`: sorting, ranking, n_largest and n_smallest
+      * `pl.Series`: rolling, expanding and ewm
+      * `pl.Series`: `map_elements` and replace
+      * `pl.Series`: `over` transformation, agg and group_by
+      * `pl.Series`: `filter` and `when().then().otherwise()`
+      * `pl.Series`: `concat` and combine
+      * Bonus: general ideas of Deep Learning and activation functions

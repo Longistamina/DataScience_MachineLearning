@@ -82,9 +82,9 @@ even if both inputs are integers.
 print(s1 / 3)
 print(s1 / s2)
 
-##---------##
-##   //    ##
-##---------##
+##--------##
+##   //   ##
+##--------##
 
 print(s1 // 3)
 print(s1 // s2)
@@ -208,9 +208,9 @@ print(s2.is_between(20, 40, closed="none"))
 # 	false
 # ]
 
-##-------##
-##   ==  ##
-##-------##
+##------##
+##  ==  ##
+##------##
 
 print(s1 == 30)
 print(s1 == s2)
