@@ -4,6 +4,7 @@
 3. Configurate the legend
 4. Configurate figure size
 '''
+
 import matplotlib.pyplot as plt
 import numpy as np
 
