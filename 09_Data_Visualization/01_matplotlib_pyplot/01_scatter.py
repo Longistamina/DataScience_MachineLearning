@@ -141,3 +141,62 @@ plt.xlabel("Attack")
 plt.ylabel("Defense")
 plt.title("Pokemon Attack ~ Defense (color = Speed)")
 plt.show()
+
+# ============================================
+# 5. Size based on counts (count plot)
+# ============================================
+
+# A count plot is a scatter plot of two categorical variables,
+# where the size of each point shows how many rows share that (x, y) pair.
+
+## Step 1: count every (type_1, generation) pair ##
+df_count = (
+    df_pokemon
+    .group_by('type_1', 'generation')
+    .len()                                          # column "len" holds the counts
+    .with_columns(
+        pl.col('type_1').cast(pl.String),
+        pl.col('generation').cast(pl.String),
+    )
+)
+print(df_count.head())
+
+## Step 2: map the categories to integer positions (controls the order on the axes) ##
+types = sorted(df_count.get_column('type_1').unique().to_list())
+gens = sorted(df_count.get_column('generation').unique().to_list())
+
+x = [types.index(t) for t in df_count.get_column('type_1')]
+y = [gens.index(g) for g in df_count.get_column('generation')]
+
+## Step 3: draw the scatter with size = count ##
+size_scale = 15                                     # marker area per Pokemon; tune so points don't overlap
+
+sc = plt.scatter(
+    x, y,
+    s=df_count.get_column('len') * size_scale,      # bigger count -> bigger point
+    color="#41b6c4",                                # fill color of points
+    edgecolors="#253494",                           # border color of points
+    linewidths=1,
+    alpha=0.7,
+)
+
+plt.xticks(range(len(types)), types, rotation=45, ha="right")   # category names instead of 0, 1, 2, ...
+plt.yticks(range(len(gens)), gens)
+plt.margins(0.05)                                   # a little space so edge points aren't cut off
+
+## Step 4: size legend showing the real counts ##
+handles, labels = sc.legend_elements(
+    prop="sizes",                                   # build legend entries from the point sizes
+    num=4,                                          # about 4 example sizes
+    func=lambda s: s / size_scale,                  # convert marker area back into counts for the labels
+    color="#41b6c4",
+    alpha=0.7,
+)
+plt.legend(handles, labels, title="Count", loc="upper left", bbox_to_anchor=(1.02, 1),
+           labelspacing=1.5, borderpad=1)          # extra spacing so the big circles don't overlap
+
+plt.xlabel("Type 1")
+plt.ylabel("Generation")
+plt.title("Count Plot: Type 1 vs Generation")
+plt.tight_layout()
+plt.show()
