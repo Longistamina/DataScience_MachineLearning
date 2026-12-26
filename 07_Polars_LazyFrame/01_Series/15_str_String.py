@@ -17,8 +17,7 @@ Key Differences from Pandas:
 6. Replacement and Stripping
 7. RegEx, Matching, Finding, Extracting
 8. Prefix, Suffix, Padding and Alignment
-9. Categorical Encoding
-10. Real applications
+9. Real applications
 '''
 
 import polars as pl
@@ -202,9 +201,11 @@ In Polars: Use .str.split_exact() which returns a Struct, then .unnest() in a Da
 
 df_split = pl.DataFrame({"text": s_split})
 print(
-    df_split.with_columns(
+    df_split
+    .with_columns(
         pl.col("text").str.split_exact('_', 2).alias("fields")
-    ).unnest("fields")
+    )
+    .unnest("fields")
 )
 # shape: (4, 4)
 # ┌──────────────────────┬────────┬────────┬────────────┐
@@ -299,9 +300,11 @@ print(s_extract.str.extract(r'[ab](\d)', 1))
 # .str.extract_groups() returns a Struct containing all capture groups
 df_ext = pl.DataFrame({"text": s_extract})
 print(
-    df_ext.with_columns(
+    df_ext
+    .with_columns(
         pl.col("text").str.extract_groups(r'([ab])(\d)').alias("groups")
-    ).unnest("groups")
+    )
+    .unnest("groups")
 )
 # shape: (3, 3)
 # ┌──────┬───────┬───────┐
@@ -411,48 +414,6 @@ print(pl.Series(['1', '22', '333']).str.zfill(5))
 # Note: Polars does not have a native .center() method.
 
 # =========================================================================================
-# 9. Categorical Encoding
-# =========================================================================================
-
-s_gender = pl.Series(["M", "M", "F", "M", "LGBTQ", "F", "M", "F", "LGBTQ", "M"])
-
-##-----------------------------------##
-##            Factorize              ##
-##-----------------------------------##
-'''
-In Polars, casting to Categorical and then calling .to_physical() yields the integer codes.
-'''
-
-codes = s_gender.cast(pl.Categorical).to_physical()
-print(codes)
-# shape: (10,)
-# Series: '' [u32]
-# [
-# 	0
-# 	0
-# 	1
-# ...
-
-##-------------------------------------##
-##            .to_dummies()            ##
-##-------------------------------------##
-'''
-.to_dummies() return one-hot encoder
-'''
-
-print(s_gender.to_dummies(separator="gender_"))
-# shape: (10, 3)
-# ┌───────────┬────────────┬──────────────┐
-# │ gender_M  ┆ gender_F   ┆ gender_LGBTQ │
-# │ ---       ┆ ---        ┆ ---          │
-# │ u8        ┆ u8         ┆ u8           │
-# ╞═══════════╪════════════╪══════════════╡
-# │ 1         ┆ 0          ┆ 0            │
-# │ 1         ┆ 0          ┆ 0            │
-# │ 0         ┆ 1          ┆ 0            │
-# ...
-
-# =========================================================================================
 # 10. Real applications
 # =========================================================================================
 
@@ -482,7 +443,8 @@ email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
 
 df_emails = pl.DataFrame({"email": emails})
 print(
-    df_emails.with_columns(
+    df_emails
+    .with_columns(
         pl.col("email").str.contains(email_pattern).alias("is_valid"),
         pl.col("email").str.extract(r'@([^.]+\..*)', 1).alias("domain"),
         pl.col("email").str.extract(r'^([^@]+)@', 1).alias("username")

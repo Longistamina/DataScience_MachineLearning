@@ -249,7 +249,8 @@ pl.col("struct_col").struct.field("field_name")
 df_ratings = pl.DataFrame({"ratings": s_ratings})
 
 print(
-    df_ratings.with_columns(
+    df_ratings
+    .with_columns(
         pl.col("ratings").struct.field("movie").alias("movie"),
         pl.col("ratings").struct.field("avg_rating").alias("rating"),
     )

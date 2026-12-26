@@ -134,7 +134,7 @@ This is similar to pandas `errors="coerce"`.
 '''
 
 # ## Parse string Series into Date
-# 
+#
 s_str = pl.Series("date_str", ["01/01/2023", "15/03/2023", "31/12/2024", "not a date"])
 
 s_date = s_str.str.strptime(pl.Date, format="%d/%m/%Y", strict=False)
@@ -149,7 +149,7 @@ print(s_date)
 # ]
 
 # ## Parse strings into Date
-# 
+#
 df_date_str = pl.DataFrame({
     "date_str": ["01/01/2023", "15/03/2023", "31/12/2024", "not a date"]
 })
@@ -174,7 +174,7 @@ print(lf_date_parsed.collect())
 # └────────────┴────────────┘
 
 # ## Parse strings into Datetime
-# 
+#
 df_datetime_str = pl.DataFrame({
     "datetime_str": [
         "2023-01-01 08:30:15",

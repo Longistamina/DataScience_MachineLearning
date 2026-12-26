@@ -373,3 +373,10 @@
       * `pl.Series`: `filter` and `when().then().otherwise()`
       * `pl.Series`: `concat` and combine
       * Bonus: general ideas of Deep Learning and activation functions
+  + [07_Polars_LazyFrame_part_03](https://youtu.be/vmhE28MAuHA): 26th/12/2026
+      * `pl.Series`: String 
+      * `pl.Series`: Categorical (unordered) and Enum (ordered) 
+      * `pl.Series`: DateTime, group_by_dynamic
+      * `pl.Series`: Array
+      * `pl.Series`: List 
+      * `pl.Series`: Struct

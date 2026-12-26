@@ -94,7 +94,8 @@ manipulate, and cast back (or cast to an Enum).
 
 # Renaming categories (Equivalent to pandas .cat.rename_categories)
 s_renamed = (
-    s_cat.cast(pl.String)
+    s_cat
+    .cast(pl.String)
     .replace({"F": "Female", "M": "Male", "LGBTQ": "Other"})
     .cast(pl.Categorical)
 )
@@ -105,7 +106,7 @@ print(s_renamed.unique())
 # Polars automatically drops unused categories if you cast to String and back to Categorical
 s_subset = s_cat.filter(s_cat != "LGBTQ")
 s_cleaned = s_subset.cast(pl.String).cast(pl.Categorical)
-print(s_cleaned.cat.unique())
+print(s_cleaned.unique())
 # ["M", "F"]  (LGBTQ is gone)
 
 ##--------------------------##
